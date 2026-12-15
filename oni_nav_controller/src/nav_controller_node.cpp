@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
 
 #include "sensor_msgs/point_cloud2_iterator.hpp"
@@ -29,6 +30,7 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   cmd_vel_topic_ = declare_parameter<std::string>("cmd_vel_topic", "/cmd_vel");
   target_lost_topic_ = declare_parameter<std::string>("target_lost_topic", "/nav/target_lost");
   debug_topic_ = declare_parameter<std::string>("debug_topic", "/nav/debug");
+  hand_topic_ = declare_parameter<std::string>("hand_topic", "/hand");
   base_frame_ = declare_parameter<std::string>("base_frame", "base_link");
   camera_frame_ = declare_parameter<std::string>("camera_frame", "camera_optical_frame");
 
@@ -55,6 +57,8 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   target_params.leg_cluster_min_height = declare_parameter<double>("leg_cluster_min_height", 0.05);
   target_params.leg_cluster_max_height = declare_parameter<double>("leg_cluster_max_height", 1.2);
   target_params.leg_cluster_max_width = declare_parameter<double>("leg_cluster_max_width", 0.8);
+  target_params.phase_b_max_bearing_error =
+    declare_parameter<double>("phase_b_max_bearing_error", 0.5235987755982988);
 
   FailsafeParams failsafe_params;
   failsafe_params.target_lost_timeout_ms = declare_parameter<double>("target_lost_timeout_ms", 300.0);
@@ -63,6 +67,8 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   target_localizer_ = TargetLocalizer(target_params, failsafe_params);
   bbox_timeout_ms_ = declare_parameter<double>("bbox_timeout_ms", 500.0);
   lidar_timeout_ms_ = declare_parameter<double>("lidar_timeout_ms", 500.0);
+  hand_distance_m_ = declare_parameter<double>("hand_distance_m", 1.0);
+  hand_pulse_ms_ = declare_parameter<double>("hand_pulse_ms", 500.0);
 
   MotionControllerParams motion_params;
   motion_params.decel_rate = declare_parameter<double>("decel_rate", 2.0);
@@ -143,7 +149,9 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
 
   cmd_vel_pub_ = create_publisher<geometry_msgs::msg::Twist>(cmd_vel_topic_, 10);
   target_lost_pub_ = create_publisher<std_msgs::msg::Bool>(target_lost_topic_, 10);
+  hand_pub_ = create_publisher<std_msgs::msg::Bool>(hand_topic_, 10);
   debug_pub_ = create_publisher<oni_msgs::msg::NavDebug>(debug_topic_, 10);
+  publish_hand(false);
 
   const auto period = std::chrono::duration<double>(1.0 / control_rate_hz_);
   control_timer_ = create_wall_timer(
@@ -335,6 +343,11 @@ void NavControllerNode::control_loop()
 
   publish_cmd_vel(cmd.vx, cmd.vy, cmd.omega);
   publish_debug(debug_cost);
+  update_hand_signal(
+    target_localizer_.get_target(),
+    system_state_ == oni_msgs::msg::SystemState::CHASE &&
+    target_localizer_.is_target_valid(),
+    dt);
 
   if (control_loop_count_ % static_cast<uint64_t>(control_rate_hz_) == 0) {
     const auto & x = state_estimator_.get_state();
@@ -482,6 +495,45 @@ void NavControllerNode::publish_cmd_vel(double vx, double vy, double omega)
   cmd.linear.y = vy;
   cmd.angular.z = omega;
   cmd_vel_pub_->publish(cmd);
+}
+
+void NavControllerNode::publish_hand(bool active)
+{
+  std_msgs::msg::Bool msg;
+  msg.data = active;
+  hand_pub_->publish(msg);
+}
+
+void NavControllerNode::update_hand_signal(
+  const Target2D & target, bool chasing, double dt)
+{
+  const double distance =
+    (target.valid) ? std::hypot(target.x, target.y) : std::numeric_limits<double>::infinity();
+  const double release_distance = hand_distance_m_ * 1.1;
+
+  if (hand_armed_ && chasing && distance <= hand_distance_m_) {
+    hand_armed_ = false;
+    hand_true_remaining_s_ = hand_pulse_ms_ * 1e-3;
+    publish_hand(true);
+    RCLCPP_INFO(
+      get_logger(),
+      "Hand pulse: target at %.2f m (<= %.2f m)", distance, hand_distance_m_);
+  }
+
+  if (hand_true_remaining_s_ > 0.0) {
+    hand_true_remaining_s_ -= std::max(0.0, dt);
+    if (hand_true_remaining_s_ <= 0.0) {
+      hand_true_remaining_s_ = 0.0;
+      publish_hand(false);
+    }
+  }
+
+  // Re-arm only after the pulse ends and the target moves away (or is lost).
+  if (!hand_armed_ && hand_true_remaining_s_ <= 0.0 &&
+    (!target.valid || distance > release_distance))
+  {
+    hand_armed_ = true;
+  }
 }
 
 void NavControllerNode::publish_target_lost(bool lost)

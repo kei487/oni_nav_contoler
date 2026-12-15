@@ -43,6 +43,8 @@ private:
   void publish_cmd_vel(double vx, double vy, double omega);
   void publish_debug(double cost = 0.0);
   void publish_target_lost(bool lost);
+  void publish_hand(bool active);
+  void update_hand_signal(const Target2D & target, bool chasing, double dt);
   void initialize_state_from_odom(const nav_msgs::msg::Odometry & odom);
   ImuSample imu_from_msg(const sensor_msgs::msg::Imu & imu) const;
   Velocity3 velocity_from_odom(const nav_msgs::msg::Odometry & odom) const;
@@ -61,10 +63,13 @@ private:
   std::string cmd_vel_topic_;
   std::string target_lost_topic_;
   std::string debug_topic_;
+  std::string hand_topic_;
   std::string base_frame_{"base_link"};
   std::string camera_frame_{"camera_optical_frame"};
   double bbox_timeout_ms_{500.0};
   double lidar_timeout_ms_{500.0};
+  double hand_distance_m_{1.0};
+  double hand_pulse_ms_{500.0};
 
   // Subscribers
   rclcpp::Subscription<oni_msgs::msg::BBox>::SharedPtr bbox_sub_;
@@ -76,7 +81,10 @@ private:
   // Publishers
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr target_lost_pub_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr hand_pub_;
   rclcpp::Publisher<oni_msgs::msg::NavDebug>::SharedPtr debug_pub_;
+  bool hand_armed_{true};
+  double hand_true_remaining_s_{0.0};
 
   // TF
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;

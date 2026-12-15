@@ -18,6 +18,7 @@ nav_controller_node:
     cmd_vel_topic: "/cmd_vel"
     target_lost_topic: "/nav/target_lost"
     debug_topic: "/nav/debug"
+    hand_topic: "/hand"
 
     # Frames: TF base_frame -> camera_frame and base_frame -> LiDAR frame_id are required
     base_frame: "base_link"
@@ -42,6 +43,8 @@ nav_controller_node:
     leg_cluster_min_height: 0.05
     leg_cluster_max_height: 1.2
     leg_cluster_max_width: 0.8
+    # Reject a Phase B cluster whose bearing differs from the BBox by more than this [rad].
+    phase_b_max_bearing_error: 0.5235987755982988  # 30 deg
     use_dead_reckon_on_occlusion: true
 
     # NMPC (Acados)
@@ -78,6 +81,10 @@ nav_controller_node:
     lidar_timeout_ms: 500.0
     reacquire_spin_rate: 0.8
     decel_rate: 2.0
+    # Rising edge when the tracked target first comes within this range while chasing;
+    # publishes true on hand_topic, then false after hand_pulse_ms. Re-arms above 1.1x.
+    hand_distance_m: 1.0
+    hand_pulse_ms: 500.0
 
     # EKF state estimator
     ekf_process_noise_pos: 0.01

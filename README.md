@@ -15,6 +15,7 @@
 | ターゲット位置推定 | フェーズ A: BBox の位置と高さから推定（距離 = `K_calib / h`）。フェーズ B: BBox の視錐台内にある LiDAR 点を DBSCAN でクラスタリング |
 | NMPC (Acados) | `base_link` 座標系でターゲットへ追従（SQP-RTI、N = 20、dt = 0.05 s） |
 | フェイルセーフ | BBox が `target_lost_timeout_ms` 以上途切れたらロストと判定し、`/nav/target_lost` で通知 |
+| 近接ハンド | 追跡中に距離が `hand_distance_m`（1 m）以下になった立ち上がりで `/hand=true`、`hand_pulse_ms`（500 ms）後に `false` |
 | モーション制御 | Node 4 の状態に応じて、追従・探索旋回・減速停止を切り替え |
 
 Node 4（`/system/state`）の状態ごとの挙動:
@@ -273,6 +274,7 @@ cd ~/oni_ws && colcon build --symlink-install --packages-select oni_nav_controll
 | 入力 | `system_state_topic` | `/system/state` | `oni_msgs/SystemState` | RELIABLE, depth 10 |
 | 出力 | `cmd_vel_topic` | `/cmd_vel` | `geometry_msgs/Twist` | RELIABLE, depth 10 |
 | 出力 | `target_lost_topic` | `/nav/target_lost` | `std_msgs/Bool` | RELIABLE, depth 10 |
+| 出力 | `hand_topic` | `/hand` | `std_msgs/Bool` | RELIABLE, depth 10 |
 | 出力 | `debug_topic` | `/nav/debug` | `oni_msgs/NavDebug` | RELIABLE, depth 10 |
 
 - SensorData（BEST_EFFORT）の購読は、RELIABLE と BEST_EFFORT のどちらの publisher からも受信できます。
@@ -308,7 +310,6 @@ ros2 param get /nav_controller_node reacquire_spin_rate
 
 ## 既知の制限
 
-- 近距離（おおよそ 1 m 未満）でフェーズ B のクラスタ推定が BBox の方位からずれると、NMPC が誤った位置へ向かい、ターゲットが画角外へ出ることがあります（`v_max` 1.0 の逃走試験で観測）。`v_max` 0.5 では発生しにくいです。
 - 探索はその場での左回りの旋回だけです。
 - LiDAR の TF は点群のタイムスタンプで検索し、最大 0.1 s 待ちます。
 - 実機での NMPC の重みと EKF ノイズは未調整です。

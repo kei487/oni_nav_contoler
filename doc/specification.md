@@ -30,6 +30,7 @@
  Node 3 (Odometry)    ── Odometry ──────────┼──► Node 2 (oni_nav_controller) ──► cmd_vel
  Node 4 (State FSM)   ── SystemState ───────┘         │
                                                        ├──► /nav/target_lost
+                                                       ├──► /hand
                                                        └──► /nav/debug
 ```
 
@@ -85,6 +86,7 @@
 |------------------------|--------------|------|
 | `/cmd_vel` | `geometry_msgs/Twist` | `linear.x`, `linear.y`, `angular.z` |
 | `/nav/target_lost` | `std_msgs/Bool` | `true`: ターゲット完全ロスト通知 |
+| `/hand` | `std_msgs/Bool` | 接近時の短い True パルス（後述） |
 | `/nav/debug` | `oni_msgs/NavDebug` | デバッグ・可視化用 |
 
 #### `oni_msgs/NavDebug`
@@ -179,13 +181,14 @@
 
 1. BBox から視錐台を構成し、LiDAR 点群をフィルタ
 2. DBSCAN でクラスタリング
-3. 脚部サイズ条件を満たす最近クラスタの重心を \(\mathbf{p}_{target}\) とする
+3. 脚部サイズ条件を満たす最近クラスタの重心を候補とする
+4. 候補の方位 \(\mathrm{atan2}(y,x)\) が BBox 方位から `phase_b_max_bearing_error`（既定 30°）以内なら採用。そうでなければフェーズ A にフォールバック（誤クラスタ／遅れた重心の対策）
 
 ### 5.3 ヒステリシス
 
 | 遷移 | 条件 |
 |------|------|
-| A → B | \(h \ge h_{thresh} + h_{hysteresis}\) かつ LiDAR 安定 |
+| A → B | \(h \ge h_{thresh} + h_{hysteresis}\) かつ LiDAR 安定（方位一致のクラスタ） |
 | B → A | \(h < h_{thresh} - h_{hysteresis}\) または LiDAR 無効 |
 
 ### 5.4 LiDAR オクルージョン時
@@ -194,6 +197,8 @@
 
 - `use_dead_reckon_on_occlusion: true` → 直前速度でデッドレコニング
 - `false` → フェーズ A（BBox のみ）へフォールバック
+
+クラスタはあるが BBox 方位と不一致のときはデッドレコニングせず、常にフェーズ A を使う。
 
 ---
 
@@ -285,9 +290,19 @@ Node 1 は毎フレーム publish する前提（見えないときは `lost: tr
 
 LiDAR が `lidar_timeout_ms` 以上途切れた場合は障害物回避とフェーズ B を無効化し、BBox が生きていれば追従は続ける。
 
-### 7.3 起動時
+### 7.3 接近ハンド信号
 
-初回 BBox 受信前はターゲット処理を行わず、誤ロスト通知を出さない。
+**条件**: `CHASE` 中かつターゲット有効で、距離 \(\sqrt{x^2+y^2}\) が初めて `hand_distance_m`（1.0 m）以下になったとき（立ち上がり）
+
+**動作**:
+
+- `hand_topic`（既定 `/hand`）に `true` を publish
+- `hand_pulse_ms`（500 ms）後に `false` を publish
+- 距離が `1.1 × hand_distance_m` を超える（またはターゲット無効）まで再アームしない
+
+### 7.4 起動時
+
+初回 BBox 受信前はターゲット処理を行わず、誤ロスト通知を出さない。起動時に `/hand=false` を一度 publish する。
 
 ---
 
@@ -308,11 +323,14 @@ LiDAR が `lidar_timeout_ms` 以上途切れた場合は障害物回避とフェ
 | NMPC | `d_safe` | 0.4 | 障害物安全距離 [m] |
 | NMPC | `obstacle_weight` | 50.0 | 障害物バリア重み（0 で無効） |
 | NMPC | `heading_weight` | 100.0 | 向き合わせコストの重み |
+| ターゲット | `phase_b_max_bearing_error` | 0.524 | Phase B と BBox の最大方位差 [rad] |
 | フェイルセーフ | `target_lost_timeout_ms` | 300.0 | ロスト判定 [ms] |
 | フェイルセーフ | `bbox_timeout_ms` | 500.0 | BBox 無通信で緊急停止 [ms] |
 | フェイルセーフ | `lidar_timeout_ms` | 500.0 | LiDAR 無通信で障害物/フェーズ B 無効 [ms] |
 | フェイルセーフ | `reacquire_spin_rate` | 0.8 | 再探索旋回 [rad/s]（シミュで調整） |
 | フェイルセーフ | `decel_rate` | 2.0 | 減速度 [m/s²] |
+| ハンド | `hand_distance_m` | 1.0 | `/hand` パルス開始距離 [m] |
+| ハンド | `hand_pulse_ms` | 500.0 | `/hand=true` の持続時間 [ms] |
 
 トピック名はすべて YAML で変更可能。
 
@@ -441,7 +459,6 @@ oni_nav_contoler/             # ワークスペースルート
 - 20 Hz 下での求解時間プロファイリングは環境依存
 - カメラ向きは `heading_weight` による機体方位コストで実現（画像空間コストは未実装）
 - `deps/` はリポジトリ外管理（`.gitignore`）。クローン後は Acados のビルドが必要
-- 近距離でフェーズ B のクラスタが BBox 方位からずれると、画角外へ出てロストすることがある
 - IMU は TF 変換せず `base_link` の値として扱う
 - 再探索は原地の左旋回のみ
 
@@ -454,3 +471,4 @@ oni_nav_contoler/             # ワークスペースルート
 | 1.0 | 2026-07-03 | 初版（Phase 0–4 実装反映） |
 | 1.1 | 2026-12-15 | シミュ検証の反映: NMPC を `base_link` 上で解く（6.1）、フェーズ A 方位角の符号を修正（5.1）、ロスト判定と再探索を実装に合わせて更新（3.2 / 7.1）、パラメータの重ね合わせと生成値の注記（8 / 9.3 / 10.1）、既知の制限を追記（12） |
 | 1.2 | 2026-12-15 | 障害物コストをステージ状態の関数に（16 点）、実行時の速度・重み設定、向き合わせ、合成速度制約、BBox/LiDAR 鮮度、CHASE 減速（6 / 7 / 8 / 12） |
+| 1.3 | 2026-12-15 | Phase B の BBox 方位整合チェック（5.2）、接近時 `/hand` パルス（7.3） |
