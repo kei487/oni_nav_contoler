@@ -2,7 +2,7 @@
 
 | 項目 | 内容 |
 |------|------|
-| ドキュメント版 | 1.0 |
+| ドキュメント版 | 1.1 |
 | 対象ノード | Node 2: Navigation & Control Node |
 | ROS ディストリビューション | Humble |
 | 制御周期 | 20 Hz（50 ms） |
@@ -126,12 +126,12 @@
 
 | `SystemState` | 挙動 |
 |---------------|------|
-| `IDLE` | 速度ゼロ |
-| `CHASE` | NMPC 出力を使用（ターゲット有効時） |
-| `LOST` | 減速後、原地旋回（`reacquire_spin_rate`） |
+| `IDLE` | 速度ゼロ（起動直後の既定） |
+| `CHASE` | NMPC 出力を使用（ターゲット有効時）。ターゲット完全ロスト中（7.1）は `LOST` と同じ再探索旋回に切り替え、再捕捉で追従に戻る |
+| `LOST` | 並進を `decel_rate` で減速しつつ、原地で `reacquire_spin_rate` の左旋回 |
 | `STOP` | 段階的減速して停止 |
 
-ターゲット完全ロスト（フェイルセーフ発動時）は `DECEL` 状態となり、NMPC を停止して減速する。
+ターゲット完全ロスト中は NMPC を停止し、`nav_status` は `REACQUIRE` となる。Node 4 が `CHASE` を出し続けていても、Node 4 の状態遷移を待たずに旋回探索を始める。
 
 ---
 
@@ -167,7 +167,7 @@
 
 **算出**:
 
-1. 方位角: \(\phi = \mathrm{atan2}(u - c_x,\ f_x)\)
+1. 方位角: \(\phi = \mathrm{atan2}(c_x - u,\ f_x)\)（`base_link` の左を正。画像の \(u\) は右向きに増える）
 2. 擬似距離: \(d_{pseudo} = K_{calib} / h\)
 3. 目的地: \(\mathbf{p}_{target} = [d_{pseudo}\cos\phi,\ d_{pseudo}\sin\phi]^T\)
 
@@ -205,6 +205,8 @@
 
 **制御**（3 次元）: \([a_x, a_y, \alpha]^T\)
 
+\(\mathbf{p}_{target}\) と障害物点は `base_link` 座標なので、NMPC も `base_link` 上で解く。初期状態は位置・姿勢を 0 とし、速度 \([v_x, v_y, \omega]\) だけ EKF の推定値を使う。
+
 \[
 \dot{\mathbf{x}} = \begin{bmatrix}
 v_x\cos\theta - v_y\sin\theta \\
@@ -219,20 +221,30 @@ a_y \\
 ### 6.2 コスト関数（ステージ）
 
 \[
-J = \sum_{k} \left( Q\|\mathbf{p}_k - \mathbf{p}_{target}\|^2 + R\|\mathbf{u}_k\|^2 + S\|\Delta\mathbf{u}_k\|^2 + I_{obs}(d_{min,k}) \right)
+J = \sum_{k} \Bigl(
+  Q\|\mathbf{p}_k - \mathbf{p}_{target}\|^2
+  + R\|\mathbf{u}_k\|^2
+  + S\|\Delta\mathbf{u}_k\|^2
+  + I_{obs}(\mathbf{p}_k)
+  + I_{heading}(\mathbf{x}_k)
+\Bigr)
 \]
 
-- \(I_{obs}\): \(d_{min} < d_{safe}\) のときバリアペナルティ（実装: 逆数型）
-- 外部パラメータ（ステージ毎）: \([p_{target,x}, p_{target,y}, u_{prev}, d_{min}]\)
+- \(I_{obs}\): 最大 16 個の障害物点について \(w_{obs}\max(0, d_{safe}-d)^2/(d^2+0.01)\)。\(d\) はステージ位置からの平面距離。未使用スロットは遠方に固定
+- \(I_{heading}\): \(w_{heading}(1-\cos\phi)\,d^2/(d^2+\varepsilon_{fade})\)。\(\phi\) は機体前方とターゲット方向のなす角。近距離ではフェードアウト
+- 外部パラメータ（ステージ毎）: \([p_{tx}, p_{ty}, u_{prev}(3), d_{safe}, w_{obs}, w_{heading}, o_0\ldots o_{15}]\)（計 40）
+- Q / R / S とスロット数は生成時に固定。\(d_{safe}\)、\(w_{obs}\)、\(w_{heading}\)、速度・加速度上限は起動時に YAML から設定
 
 ### 6.3 制約
 
 | 変数 | 制約 |
 |------|------|
-| \(v_x, v_y\) | \(\pm v_{max}\) |
+| \(\sqrt{v_x^2+v_y^2}\) | \(\le v_{max}\)（非線形制約。RTI の線形化のあと指令側でもクリップ） |
 | \(\omega\) | \(\pm \omega_{max}\) |
 | \(a_x, a_y\) | \(\pm a_{max}\) |
 | \(\alpha\) | \(\pm \alpha_{max}\) |
+
+Hessian は EXACT。障害物コストが非凸なので正則化は MIRROR。前回解を 1 ステージずらしてウォームスタートする。
 
 ### 6.4 ソルバー設定
 
@@ -253,18 +265,27 @@ J = \sum_{k} \left( Q\|\mathbf{p}_k - \mathbf{p}_{target}\|^2 + R\|\mathbf{u}_k\
 
 ### 7.1 ターゲット完全ロスト
 
-**条件**（両方を満たし 300 ms 以上継続）:
+**条件**: BBox が `lost == true`（または `h <= 0`）の状態が `target_lost_timeout_ms`（300 ms）以上継続
 
-1. BBox `lost == true`
-2. 直前 BBox に基づく視錐台内に有効 LiDAR 点群なし
+直前 BBox の視錐台内に LiDAR 点群があるかどうかは条件に含めない。壁や遮蔽物が視錐台に入り続けるとロストが成立せず、再探索に入れなかったため。
 
 **動作**:
 
-- NMPC 停止、段階的減速（`decel_rate`）
+- NMPC を停止し、並進を `decel_rate` で減速しながら `reacquire_spin_rate` で原地旋回（3.2）
 - `/nav/target_lost` に `true` を publish
 - 再捕捉時に `false` を publish
 
-### 7.2 起動時
+BBox が `lost: true` になってからロストと判定されるまでの間、および NMPC が指令を出せない周期は、`MotionController` が `decel_rate` で減速する（急停止しない）。
+
+### 7.2 検出器停止（BBox 無通信）
+
+**条件**: `bbox_timeout_ms`（既定 500 ms）以上、BBox トピックにメッセージが届かない。
+
+Node 1 は毎フレーム publish する前提（見えないときは `lost: true`）。無通信は検出器故障とみなし、`emergency_stop` として並進・旋回とも減速停止する。`LOST` の探索旋回より優先する。
+
+LiDAR が `lidar_timeout_ms` 以上途切れた場合は障害物回避とフェーズ B を無効化し、BBox が生きていれば追従は続ける。
+
+### 7.3 起動時
 
 初回 BBox 受信前はターゲット処理を行わず、誤ロスト通知を出さない。
 
@@ -272,23 +293,30 @@ J = \sum_{k} \left( Q\|\mathbf{p}_k - \mathbf{p}_{target}\|^2 + R\|\mathbf{u}_k\
 
 ## 8. パラメータ一覧
 
-設定ファイル: `oni_nav_controller/config/nav_controller.yaml`
+設定ファイル: 共通の `oni_nav_controller/config/nav_controller.yaml` に、launch 引数 `override_params_file` で指定した環境ごとの YAML を重ねる（後のものが優先。README の「パラメータ構成」を参照）。
 
 | カテゴリ | パラメータ | デフォルト | 説明 |
 |----------|-----------|-----------|------|
 | 制御 | `control_rate_hz` | 20.0 | 制御ループ [Hz] |
 | ターゲット | `h_thresh` | 120.0 | 近距離閾値 [px] |
 | ターゲット | `h_hysteresis` | 15.0 | ヒステリシス [px] |
-| ターゲット | `K_calib` | 200.0 | 距離推定 \(K/h\) |
-| NMPC | `horizon_N` | 20 | 予測ホライゾン |
-| NMPC | `dt` | 0.05 | 離散化時間 [s] |
-| NMPC | `v_max` | 1.0 | 最大速度 [m/s] |
+| ターゲット | `K_calib` | 200.0 | 距離推定 \(K/h\)。\(K = f_y \times\) ターゲット高さ。実機で要校正 |
+| NMPC | `horizon_N` | 20（生成固定） | 予測ホライゾン。YAML と不一致なら WARN |
+| NMPC | `dt` | 0.05（生成固定） | 離散化時間 [s] |
+| NMPC | `v_max` | 1.0 | 合成速度上限 [m/s]（起動時に反映） |
+| NMPC | `omega_max` / `a_max` / `alpha_max` | 2.0 / 2.0 / 4.0 | 角速度・加速度上限（起動時に反映） |
 | NMPC | `d_safe` | 0.4 | 障害物安全距離 [m] |
+| NMPC | `obstacle_weight` | 50.0 | 障害物バリア重み（0 で無効） |
+| NMPC | `heading_weight` | 100.0 | 向き合わせコストの重み |
 | フェイルセーフ | `target_lost_timeout_ms` | 300.0 | ロスト判定 [ms] |
-| フェイルセーフ | `reacquire_spin_rate` | 0.3 | 再探索旋回 [rad/s] |
+| フェイルセーフ | `bbox_timeout_ms` | 500.0 | BBox 無通信で緊急停止 [ms] |
+| フェイルセーフ | `lidar_timeout_ms` | 500.0 | LiDAR 無通信で障害物/フェーズ B 無効 [ms] |
+| フェイルセーフ | `reacquire_spin_rate` | 0.8 | 再探索旋回 [rad/s]（シミュで調整） |
 | フェイルセーフ | `decel_rate` | 2.0 | 減速度 [m/s²] |
 
 トピック名はすべて YAML で変更可能。
+
+生成固定は `horizon_N`、`dt`、Q / R / S、障害物スロット数。それ以外の NMPC 上限と重みは起動時に反映される。
 
 ---
 
@@ -317,21 +345,22 @@ vcs import < oni_nav.repos
 ### 9.3 Acados セットアップ
 
 ```bash
-cd deps
+mkdir -p deps && cd deps
 git clone --depth 1 --branch v0.3.6 https://github.com/acados/acados.git
 cd acados && git submodule update --init --recursive
-mkdir build && cd build
-cmake -DACADOS_INSTALL_DIR=../acados_install -DACADOS_WITH_QPOASES=ON -DCMAKE_BUILD_TYPE=Release ..
+mkdir -p build && cd build
+cmake -DACADOS_INSTALL_DIR="$(realpath ../..)/acados_install" -DACADOS_WITH_QPOASES=ON -DCMAKE_BUILD_TYPE=Release ..
 make -j$(nproc) install
-
-pip3 install -e interfaces/acados_template
-pip3 install casadi
 ```
 
-NMPC コード再生成:
+`install/setup.bash` を source すると、環境フック（`env-hooks/oni_nav_controller_acados.sh.in`）が Acados のライブラリディレクトリを `LD_LIBRARY_PATH` に追加する。`libacados.so` は依存ライブラリ（hpipm, blasfeo, qpOASES_e）への RPATH を持たないため必要。
+
+NMPC コード再生成（リポジトリルートで実行。出力先は常に `oni_nav_controller/c_generated_code/`）:
 
 ```bash
-export ACADOS_SOURCE_DIR=deps/acados
+pip3 install -e deps/acados/interfaces/acados_template
+export ACADOS_SOURCE_DIR=$PWD/deps/acados
+export LD_LIBRARY_PATH=$PWD/deps/acados_install/lib:$LD_LIBRARY_PATH
 python3 oni_nav_controller/scripts/generate_nmpc_solver.py
 colcon build --packages-select oni_nav_controller
 ```
@@ -343,9 +372,13 @@ colcon build --packages-select oni_nav_controller
 ### 10.1 起動
 
 ```bash
-./exec.bash              # 本番
-./exec.bash mock chase   # モック付き
+./exec.bash                                         # 本番（共通 YAML）
+./exec.bash override_params_file:=<robot>.yaml      # 実機固有の値を重ねる
+./exec.bash system_state:=chase                     # Node 4 なしで追従（ロボットが動く）
+./exec.bash mock chase                              # モック付き（実機では使わない）
 ```
+
+`exec.bash` は `oni_nav_controller/launch/nav_controller.launch.py` を起動する。シミュレータ（`omni_sim_nav_test`）も同じ launch を `override_params_file` と `use_sim_time:=true` で起動する。
 
 ### 10.2 単体テスト
 
@@ -393,8 +426,9 @@ oni_nav_contoler/             # ワークスペースルート
     │   └── types.hpp
     ├── src/
     ├── c_generated_code/       # Acados 生成物
-    ├── config/
-    ├── launch/
+    ├── config/                 # 共通パラメータ nav_controller.yaml
+    ├── env-hooks/              # Acados の LD_LIBRARY_PATH を setup.bash に登録
+    ├── launch/                 # nav_controller.launch.py（実機・シミュ共通）, mock_nav_test.launch.py
     ├── scripts/
     └── test/
 ```
@@ -405,8 +439,11 @@ oni_nav_contoler/             # ワークスペースルート
 
 - 実機での NMPC 重み・EKF ノイズのチューニングが未完了
 - 20 Hz 下での求解時間プロファイリングは環境依存
-- BBox 中心維持コストは NMPC の位置追従により間接的に実現（画像空間コストは未実装）
+- カメラ向きは `heading_weight` による機体方位コストで実現（画像空間コストは未実装）
 - `deps/` はリポジトリ外管理（`.gitignore`）。クローン後は Acados のビルドが必要
+- 近距離でフェーズ B のクラスタが BBox 方位からずれると、画角外へ出てロストすることがある
+- IMU は TF 変換せず `base_link` の値として扱う
+- 再探索は原地の左旋回のみ
 
 ---
 
@@ -415,3 +452,5 @@ oni_nav_contoler/             # ワークスペースルート
 | 版 | 日付 | 内容 |
 |----|------|------|
 | 1.0 | 2026-07-03 | 初版（Phase 0–4 実装反映） |
+| 1.1 | 2026-12-15 | シミュ検証の反映: NMPC を `base_link` 上で解く（6.1）、フェーズ A 方位角の符号を修正（5.1）、ロスト判定と再探索を実装に合わせて更新（3.2 / 7.1）、パラメータの重ね合わせと生成値の注記（8 / 9.3 / 10.1）、既知の制限を追記（12） |
+| 1.2 | 2026-12-15 | 障害物コストをステージ状態の関数に（16 点）、実行時の速度・重み設定、向き合わせ、合成速度制約、BBox/LiDAR 鮮度、CHASE 減速（6 / 7 / 8 / 12） |

@@ -2,6 +2,7 @@
 #define ONI_NAV_CONTROLLER__MOTION_CONTROLLER_HPP_
 
 #include <cstdint>
+#include <optional>
 
 #include "oni_nav_controller/types.hpp"
 
@@ -13,8 +14,11 @@ class MotionController
 public:
   explicit MotionController(const MotionControllerParams & params = MotionControllerParams{});
 
+  // desired is empty when there is no command this cycle (target briefly lost,
+  // solver failure); CHASE then decelerates instead of stopping dead.
+  // emergency_stop decelerates to a stop in CHASE and LOST.
   Velocity3 compute(
-    const Velocity3 & desired,
+    const std::optional<Velocity3> & desired,
     uint8_t system_state,
     bool emergency_stop,
     double dt);
@@ -24,6 +28,7 @@ public:
 
 private:
   static double approach_zero(double value, double max_delta);
+  void decelerate(double max_delta);
 
   MotionControllerParams params_;
   Velocity3 last_cmd_;

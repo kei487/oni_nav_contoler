@@ -45,7 +45,9 @@ void TargetLocalizer::update(
         last_bbox_, lidar_points_base, camera_tf);
     }
 
-    failsafe_.update(true, !frustum_has_points_, dt_ms);
+    // BBox loss alone arms the lost timer: walls or occluders inside the last
+    // frustum would otherwise keep the target from ever being declared lost.
+    failsafe_.update(true, true, dt_ms);
     if (failsafe_.should_stop()) {
       target_.valid = false;
     }
@@ -144,7 +146,8 @@ double TargetLocalizer::bbox_to_bearing(double u, double image_width, double h_f
 {
   const double cx = image_width * 0.5;
   const double fx = (image_width * 0.5) / std::tan(h_fov * 0.5);
-  return std::atan2(u - cx, fx);
+  // Image u grows to the right; base_link bearing is positive to the left.
+  return std::atan2(cx - u, fx);
 }
 
 double TargetLocalizer::height_to_distance(double h, double k_calib)

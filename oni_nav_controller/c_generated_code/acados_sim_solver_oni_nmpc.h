@@ -37,7 +37,7 @@
 #define ONI_NMPC_NX     6
 #define ONI_NMPC_NZ     0
 #define ONI_NMPC_NU     3
-#define ONI_NMPC_NP     6
+#define ONI_NMPC_NP     40
 
 #ifdef __cplusplus
 extern "C" {

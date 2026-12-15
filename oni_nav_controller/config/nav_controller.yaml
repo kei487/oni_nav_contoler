@@ -1,3 +1,10 @@
+# Shared parameters for the real robot and the simulator.
+#
+# nav_controller.launch.py loads this file first and then an optional
+# override_params_file. Keep behavior tuning here so the simulator
+# (omni_sim_nav_test/config/nav_controller_sim.yaml) and the robot run the same
+# values; put only hardware differences (topics, frames, camera, K_calib) in the
+# override file.
 nav_controller_node:
   ros__parameters:
     control_rate_hz: 20.0
@@ -12,41 +19,64 @@ nav_controller_node:
     target_lost_topic: "/nav/target_lost"
     debug_topic: "/nav/debug"
 
-    # Target localization
-    h_thresh: 120.0
-    h_hysteresis: 15.0
-    K_calib: 200.0
-    human_height: 1.7
+    # Frames: TF base_frame -> camera_frame and base_frame -> LiDAR frame_id are required
+    base_frame: "base_link"
+    camera_frame: "camera_optical_frame"
+
+    # Camera used by the BBox detector
     image_width: 640.0
     image_height: 480.0
     camera_h_fov: 1.0471975511965976
     camera_v_fov: 0.7853981633974483
+
+    # Target localization
+    # Phase A distance = K_calib / bbox_h, i.e. K_calib = fy * target_height,
+    # fy = (image_height / 2) / tan(camera_v_fov / 2)
+    K_calib: 200.0
+    # Phase B (LiDAR) when bbox_h >= h_thresh + h_hysteresis, back below h_thresh - h_hysteresis
+    h_thresh: 120.0
+    h_hysteresis: 15.0
     lidar_stable_frames: 3
     dbscan_eps: 0.15
     dbscan_min_pts: 5
     leg_cluster_min_height: 0.05
     leg_cluster_max_height: 1.2
     leg_cluster_max_width: 0.8
-    base_frame: "base_link"
-    camera_frame: "camera_optical_frame"
     use_dead_reckon_on_occlusion: true
 
-    # NMPC (Acados) - used in Phase 3+
+    # NMPC (Acados)
+    # horizon_N and dt are compiled into c_generated_code by
+    # scripts/generate_nmpc_solver.py (as are the Q=10, R=0.1, S=1.0 weights and
+    # the 16 obstacle slots); the node warns if the values here differ.
     horizon_N: 20
     dt: 0.05
-    v_max: 1.0
-    omega_max: 2.0
-    a_max: 2.0
-    alpha_max: 4.0
-    d_safe: 0.4
-  # Q, R, S weights as flat arrays (x,y / ax,ay,alpha / dax,day,dalpha)
-    Q: [10.0, 10.0]
-    R: [0.1, 0.1, 0.1]
-    S: [1.0, 1.0, 1.0]
+    # Applied at startup. v_max limits the combined speed sqrt(vx^2 + vy^2);
+    # a_max applies to each axis.
+    v_max: 1.0           # [m/s]
+    omega_max: 2.0       # [rad/s]
+    a_max: 2.0           # [m/s^2]
+    alpha_max: 4.0       # [rad/s^2]
+    # Turns the camera toward the target; 0 leaves the heading free, and the
+    # target can then drift out of the camera view.
+    heading_weight: 100.0
 
-    # Failsafe
+    # Obstacle avoidance on LiDAR points (base_link); obstacle_weight 0 disables it
+    d_safe: 0.4                  # robot center to obstacle point [m], includes the robot radius
+    obstacle_weight: 50.0
+    obstacle_min_height: 0.05    # base_link z band of points that count as obstacles [m]
+    obstacle_max_height: 1.5
+    obstacle_min_range: 0.2      # closer points are the robot itself [m]
+    obstacle_max_range: 3.0      # [m]
+    target_exclude_radius: 0.5   # points this close to the target are the target itself [m]
+
+    # Failsafe / search
     target_lost_timeout_ms: 300.0
-    reacquire_spin_rate: 0.3
+    # The detector must publish every frame (lost=true when it sees nothing);
+    # no BBox for this long counts as a detector failure and stops the robot.
+    bbox_timeout_ms: 500.0
+    # Older LiDAR data is dropped (no obstacle avoidance, no Phase B).
+    lidar_timeout_ms: 500.0
+    reacquire_spin_rate: 0.8
     decel_rate: 2.0
 
     # EKF state estimator

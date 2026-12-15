@@ -180,6 +180,41 @@ int oni_nmpc_acados_sim_create(oni_nmpc_sim_solver_capsule * capsule)
     /* initialize parameter values */
     double* p = calloc(np, sizeof(double));
     
+    p[5] = 0.4;
+    p[6] = 50;
+    p[7] = 100;
+    p[8] = 1000;
+    p[9] = 1000;
+    p[10] = 1000;
+    p[11] = 1000;
+    p[12] = 1000;
+    p[13] = 1000;
+    p[14] = 1000;
+    p[15] = 1000;
+    p[16] = 1000;
+    p[17] = 1000;
+    p[18] = 1000;
+    p[19] = 1000;
+    p[20] = 1000;
+    p[21] = 1000;
+    p[22] = 1000;
+    p[23] = 1000;
+    p[24] = 1000;
+    p[25] = 1000;
+    p[26] = 1000;
+    p[27] = 1000;
+    p[28] = 1000;
+    p[29] = 1000;
+    p[30] = 1000;
+    p[31] = 1000;
+    p[32] = 1000;
+    p[33] = 1000;
+    p[34] = 1000;
+    p[35] = 1000;
+    p[36] = 1000;
+    p[37] = 1000;
+    p[38] = 1000;
+    p[39] = 1000;
 
     oni_nmpc_acados_sim_update_params(capsule, p, np);
     free(p);

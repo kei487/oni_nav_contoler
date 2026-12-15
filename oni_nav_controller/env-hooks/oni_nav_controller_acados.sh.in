@@ -1,0 +1,3 @@
+# generated from oni_nav_controller/env-hooks/oni_nav_controller_acados.sh.in
+
+ament_prepend_unique_value LD_LIBRARY_PATH "@ACADOS_LIB_DIR@"

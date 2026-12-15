@@ -18,6 +18,7 @@ find_package(oni_msgs REQUIRED)
 find_package(Eigen3 REQUIRED)
 
 set(ACADOS_INSTALL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../deps/acados_install" CACHE PATH "Acados install directory")
+get_filename_component(ACADOS_INSTALL_DIR "${ACADOS_INSTALL_DIR}" ABSOLUTE)
 set(ACADOS_INCLUDE_DIR "${ACADOS_INSTALL_DIR}/include")
 set(ACADOS_LIB_DIR "${ACADOS_INSTALL_DIR}/lib")
 
@@ -112,6 +113,14 @@ install(DIRECTORY
   DESTINATION share/${PROJECT_NAME}
 )
 
+if(ONI_NAV_WITH_ACADOS)
+  # libacados.so has no RPATH for its own dependencies (hpipm, blasfeo,
+  # qpOASES_e), so sourcing install/setup.bash must put them on LD_LIBRARY_PATH.
+  set(AMENT_CMAKE_ENVIRONMENT_HOOKS_DESC_oni_nav_controller_acados
+    "prepend-non-duplicate;LD_LIBRARY_PATH;${ACADOS_LIB_DIR}")
+  ament_environment_hooks(env-hooks/oni_nav_controller_acados.sh.in)
+endif()
+
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_state_estimator test/test_state_estimator.cpp)
@@ -130,7 +139,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_motion_controller oni_nav_core)
 
   if(ONI_NAV_WITH_ACADOS)
-    ament_add_gtest(test_nmpc_solver test/test_nmpc_solver.cpp)
+    ament_add_gtest(test_nmpc_solver test/test_nmpc_solver.cpp
+      APPEND_LIBRARY_DIRS "${ACADOS_LIB_DIR}")
     target_link_libraries(test_nmpc_solver oni_nav_core)
     set_target_properties(test_nmpc_solver PROPERTIES
       BUILD_RPATH "${ACADOS_LIB_DIR}"

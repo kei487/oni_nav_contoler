@@ -30,9 +30,11 @@ extern "C" {
 
 /* Add prefix to internal symbols */
 #define casadi_f0 CASADI_PREFIX(f0)
+#define casadi_fmax CASADI_PREFIX(fmax)
 #define casadi_s0 CASADI_PREFIX(s0)
 #define casadi_s1 CASADI_PREFIX(s1)
 #define casadi_s2 CASADI_PREFIX(s2)
+#define casadi_s3 CASADI_PREFIX(s3)
 #define casadi_sq CASADI_PREFIX(sq)
 
 /* Symbol visibility in DLLs */
@@ -52,24 +54,319 @@ extern "C" {
 
 casadi_real casadi_sq(casadi_real x) { return x*x;}
 
+casadi_real casadi_fmax(casadi_real x, casadi_real y) {
+/* Pre-c99 compatibility */
+#if __STDC_VERSION__ < 199901L
+  return x>y ? x : y;
+#else
+  return fmax(x, y);
+#endif
+}
+
 static const casadi_int casadi_s0[10] = {6, 1, 0, 6, 0, 1, 2, 3, 4, 5};
 static const casadi_int casadi_s1[3] = {0, 0, 0};
-static const casadi_int casadi_s2[5] = {1, 1, 0, 1, 0};
+static const casadi_int casadi_s2[44] = {40, 1, 0, 40, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39};
+static const casadi_int casadi_s3[5] = {1, 1, 0, 1, 0};
 
-/* oni_nmpc_cost_ext_cost_e_fun:(i0[6],i1[],i2[],i3[6])->(o0) */
+/* oni_nmpc_cost_ext_cost_e_fun:(i0[6],i1[],i2[],i3[40])->(o0) */
 static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw, casadi_real* w, int mem) {
-  casadi_real a0, a1, a2, a3;
+  casadi_real a0, a1, a10, a11, a12, a2, a3, a4, a5, a6, a7, a8, a9;
   a0=10.;
   a1=arg[0]? arg[0][0] : 0;
   a2=arg[3]? arg[3][0] : 0;
-  a1=(a1-a2);
-  a1=casadi_sq(a1);
-  a2=arg[0]? arg[0][1] : 0;
-  a3=arg[3]? arg[3][1] : 0;
-  a2=(a2-a3);
+  a3=(a1-a2);
+  a3=casadi_sq(a3);
+  a4=arg[0]? arg[0][1] : 0;
+  a5=arg[3]? arg[3][1] : 0;
+  a6=(a4-a5);
+  a6=casadi_sq(a6);
+  a3=(a3+a6);
+  a0=(a0*a3);
+  a3=arg[3]? arg[3][6] : 0;
+  a6=0.;
+  a7=arg[3]? arg[3][5] : 0;
+  a8=arg[3]? arg[3][8] : 0;
+  a8=(a1-a8);
+  a8=casadi_sq(a8);
+  a9=arg[3]? arg[3][9] : 0;
+  a9=(a4-a9);
+  a9=casadi_sq(a9);
+  a8=(a8+a9);
+  a9=9.9999999999999995e-07;
+  a10=(a8+a9);
+  a10=sqrt(a10);
+  a10=(a7-a10);
+  a10=casadi_fmax(a6,a10);
+  a10=casadi_sq(a10);
+  a10=(a3*a10);
+  a11=1.0000000000000000e-02;
+  a8=(a8+a11);
+  a10=(a10/a8);
+  a8=arg[3]? arg[3][10] : 0;
+  a8=(a1-a8);
+  a8=casadi_sq(a8);
+  a12=arg[3]? arg[3][11] : 0;
+  a12=(a4-a12);
+  a12=casadi_sq(a12);
+  a8=(a8+a12);
+  a12=(a8+a9);
+  a12=sqrt(a12);
+  a12=(a7-a12);
+  a12=casadi_fmax(a6,a12);
+  a12=casadi_sq(a12);
+  a12=(a3*a12);
+  a8=(a8+a11);
+  a12=(a12/a8);
+  a10=(a10+a12);
+  a12=arg[3]? arg[3][12] : 0;
+  a12=(a1-a12);
+  a12=casadi_sq(a12);
+  a8=arg[3]? arg[3][13] : 0;
+  a8=(a4-a8);
+  a8=casadi_sq(a8);
+  a12=(a12+a8);
+  a8=(a12+a9);
+  a8=sqrt(a8);
+  a8=(a7-a8);
+  a8=casadi_fmax(a6,a8);
+  a8=casadi_sq(a8);
+  a8=(a3*a8);
+  a12=(a12+a11);
+  a8=(a8/a12);
+  a10=(a10+a8);
+  a8=arg[3]? arg[3][14] : 0;
+  a8=(a1-a8);
+  a8=casadi_sq(a8);
+  a12=arg[3]? arg[3][15] : 0;
+  a12=(a4-a12);
+  a12=casadi_sq(a12);
+  a8=(a8+a12);
+  a12=(a8+a9);
+  a12=sqrt(a12);
+  a12=(a7-a12);
+  a12=casadi_fmax(a6,a12);
+  a12=casadi_sq(a12);
+  a12=(a3*a12);
+  a8=(a8+a11);
+  a12=(a12/a8);
+  a10=(a10+a12);
+  a12=arg[3]? arg[3][16] : 0;
+  a12=(a1-a12);
+  a12=casadi_sq(a12);
+  a8=arg[3]? arg[3][17] : 0;
+  a8=(a4-a8);
+  a8=casadi_sq(a8);
+  a12=(a12+a8);
+  a8=(a12+a9);
+  a8=sqrt(a8);
+  a8=(a7-a8);
+  a8=casadi_fmax(a6,a8);
+  a8=casadi_sq(a8);
+  a8=(a3*a8);
+  a12=(a12+a11);
+  a8=(a8/a12);
+  a10=(a10+a8);
+  a8=arg[3]? arg[3][18] : 0;
+  a8=(a1-a8);
+  a8=casadi_sq(a8);
+  a12=arg[3]? arg[3][19] : 0;
+  a12=(a4-a12);
+  a12=casadi_sq(a12);
+  a8=(a8+a12);
+  a12=(a8+a9);
+  a12=sqrt(a12);
+  a12=(a7-a12);
+  a12=casadi_fmax(a6,a12);
+  a12=casadi_sq(a12);
+  a12=(a3*a12);
+  a8=(a8+a11);
+  a12=(a12/a8);
+  a10=(a10+a12);
+  a12=arg[3]? arg[3][20] : 0;
+  a12=(a1-a12);
+  a12=casadi_sq(a12);
+  a8=arg[3]? arg[3][21] : 0;
+  a8=(a4-a8);
+  a8=casadi_sq(a8);
+  a12=(a12+a8);
+  a8=(a12+a9);
+  a8=sqrt(a8);
+  a8=(a7-a8);
+  a8=casadi_fmax(a6,a8);
+  a8=casadi_sq(a8);
+  a8=(a3*a8);
+  a12=(a12+a11);
+  a8=(a8/a12);
+  a10=(a10+a8);
+  a8=arg[3]? arg[3][22] : 0;
+  a8=(a1-a8);
+  a8=casadi_sq(a8);
+  a12=arg[3]? arg[3][23] : 0;
+  a12=(a4-a12);
+  a12=casadi_sq(a12);
+  a8=(a8+a12);
+  a12=(a8+a9);
+  a12=sqrt(a12);
+  a12=(a7-a12);
+  a12=casadi_fmax(a6,a12);
+  a12=casadi_sq(a12);
+  a12=(a3*a12);
+  a8=(a8+a11);
+  a12=(a12/a8);
+  a10=(a10+a12);
+  a12=arg[3]? arg[3][24] : 0;
+  a12=(a1-a12);
+  a12=casadi_sq(a12);
+  a8=arg[3]? arg[3][25] : 0;
+  a8=(a4-a8);
+  a8=casadi_sq(a8);
+  a12=(a12+a8);
+  a8=(a12+a9);
+  a8=sqrt(a8);
+  a8=(a7-a8);
+  a8=casadi_fmax(a6,a8);
+  a8=casadi_sq(a8);
+  a8=(a3*a8);
+  a12=(a12+a11);
+  a8=(a8/a12);
+  a10=(a10+a8);
+  a8=arg[3]? arg[3][26] : 0;
+  a8=(a1-a8);
+  a8=casadi_sq(a8);
+  a12=arg[3]? arg[3][27] : 0;
+  a12=(a4-a12);
+  a12=casadi_sq(a12);
+  a8=(a8+a12);
+  a12=(a8+a9);
+  a12=sqrt(a12);
+  a12=(a7-a12);
+  a12=casadi_fmax(a6,a12);
+  a12=casadi_sq(a12);
+  a12=(a3*a12);
+  a8=(a8+a11);
+  a12=(a12/a8);
+  a10=(a10+a12);
+  a12=arg[3]? arg[3][28] : 0;
+  a12=(a1-a12);
+  a12=casadi_sq(a12);
+  a8=arg[3]? arg[3][29] : 0;
+  a8=(a4-a8);
+  a8=casadi_sq(a8);
+  a12=(a12+a8);
+  a8=(a12+a9);
+  a8=sqrt(a8);
+  a8=(a7-a8);
+  a8=casadi_fmax(a6,a8);
+  a8=casadi_sq(a8);
+  a8=(a3*a8);
+  a12=(a12+a11);
+  a8=(a8/a12);
+  a10=(a10+a8);
+  a8=arg[3]? arg[3][30] : 0;
+  a8=(a1-a8);
+  a8=casadi_sq(a8);
+  a12=arg[3]? arg[3][31] : 0;
+  a12=(a4-a12);
+  a12=casadi_sq(a12);
+  a8=(a8+a12);
+  a12=(a8+a9);
+  a12=sqrt(a12);
+  a12=(a7-a12);
+  a12=casadi_fmax(a6,a12);
+  a12=casadi_sq(a12);
+  a12=(a3*a12);
+  a8=(a8+a11);
+  a12=(a12/a8);
+  a10=(a10+a12);
+  a12=arg[3]? arg[3][32] : 0;
+  a12=(a1-a12);
+  a12=casadi_sq(a12);
+  a8=arg[3]? arg[3][33] : 0;
+  a8=(a4-a8);
+  a8=casadi_sq(a8);
+  a12=(a12+a8);
+  a8=(a12+a9);
+  a8=sqrt(a8);
+  a8=(a7-a8);
+  a8=casadi_fmax(a6,a8);
+  a8=casadi_sq(a8);
+  a8=(a3*a8);
+  a12=(a12+a11);
+  a8=(a8/a12);
+  a10=(a10+a8);
+  a8=arg[3]? arg[3][34] : 0;
+  a8=(a1-a8);
+  a8=casadi_sq(a8);
+  a12=arg[3]? arg[3][35] : 0;
+  a12=(a4-a12);
+  a12=casadi_sq(a12);
+  a8=(a8+a12);
+  a12=(a8+a9);
+  a12=sqrt(a12);
+  a12=(a7-a12);
+  a12=casadi_fmax(a6,a12);
+  a12=casadi_sq(a12);
+  a12=(a3*a12);
+  a8=(a8+a11);
+  a12=(a12/a8);
+  a10=(a10+a12);
+  a12=arg[3]? arg[3][36] : 0;
+  a12=(a1-a12);
+  a12=casadi_sq(a12);
+  a8=arg[3]? arg[3][37] : 0;
+  a8=(a4-a8);
+  a8=casadi_sq(a8);
+  a12=(a12+a8);
+  a8=(a12+a9);
+  a8=sqrt(a8);
+  a8=(a7-a8);
+  a8=casadi_fmax(a6,a8);
+  a8=casadi_sq(a8);
+  a8=(a3*a8);
+  a12=(a12+a11);
+  a8=(a8/a12);
+  a10=(a10+a8);
+  a8=arg[3]? arg[3][38] : 0;
+  a8=(a1-a8);
+  a8=casadi_sq(a8);
+  a12=arg[3]? arg[3][39] : 0;
+  a12=(a4-a12);
+  a12=casadi_sq(a12);
+  a8=(a8+a12);
+  a9=(a8+a9);
+  a9=sqrt(a9);
+  a7=(a7-a9);
+  a6=casadi_fmax(a6,a7);
+  a6=casadi_sq(a6);
+  a3=(a3*a6);
+  a8=(a8+a11);
+  a3=(a3/a8);
+  a10=(a10+a3);
+  a0=(a0+a10);
+  a10=arg[3]? arg[3][7] : 0;
+  a3=1.;
+  a8=arg[0]? arg[0][2] : 0;
+  a11=cos(a8);
+  a2=(a2-a1);
+  a11=(a11*a2);
+  a8=sin(a8);
+  a5=(a5-a4);
+  a8=(a8*a5);
+  a11=(a11+a8);
   a2=casadi_sq(a2);
-  a1=(a1+a2);
-  a0=(a0*a1);
+  a5=casadi_sq(a5);
+  a2=(a2+a5);
+  a5=2.5000000000000001e-03;
+  a5=(a2+a5);
+  a5=sqrt(a5);
+  a11=(a11/a5);
+  a3=(a3-a11);
+  a10=(a10*a3);
+  a10=(a10*a2);
+  a3=8.9999999999999997e-02;
+  a2=(a2+a3);
+  a10=(a10/a2);
+  a0=(a0+a10);
   if (res[0]!=0) res[0][0]=a0;
   return 0;
 }
@@ -134,14 +431,14 @@ CASADI_SYMBOL_EXPORT const casadi_int* oni_nmpc_cost_ext_cost_e_fun_sparsity_in(
     case 0: return casadi_s0;
     case 1: return casadi_s1;
     case 2: return casadi_s1;
-    case 3: return casadi_s0;
+    case 3: return casadi_s2;
     default: return 0;
   }
 }
 
 CASADI_SYMBOL_EXPORT const casadi_int* oni_nmpc_cost_ext_cost_e_fun_sparsity_out(casadi_int i) {
   switch (i) {
-    case 0: return casadi_s2;
+    case 0: return casadi_s3;
     default: return 0;
   }
 }

@@ -107,6 +107,69 @@ TEST(TargetLocalizerTest, BboxToBearingCenterIsZero)
   EXPECT_NEAR(bearing, 0.0, 1e-3);
 }
 
+TEST(TargetLocalizerTest, PhaseATargetOnImageRightIsOnRobotRight)
+{
+  TargetLocalizer localizer(default_params());
+
+  BBoxInput bbox;
+  bbox.u = 480.0;
+  bbox.h = 50.0;
+  bbox.area_ratio = 0.1;
+  bbox.lost = false;
+
+  CameraTransform tf;
+  tf.valid = false;
+  localizer.update(bbox, {}, tf, 0.05);
+
+  const auto target = localizer.get_target();
+  EXPECT_TRUE(target.valid);
+  EXPECT_GT(target.x, 0.0);
+  EXPECT_LT(target.y, 0.0);
+  EXPECT_GT(TargetLocalizer::bbox_to_bearing(160.0, 640.0, 1.047), 0.0);
+}
+
+TEST(TargetLocalizerTest, PhaseAAndPhaseBAgreeOnLateralSide)
+{
+  TargetLocalizerParams params = default_params();
+  params.h_thresh = 50.0;
+
+  // Cluster about 0.6 m to the robot's left at 2 m; the camera sees it left of center.
+  std::vector<Eigen::Vector3d> points;
+  for (int i = 0; i < 8; ++i) {
+    points.emplace_back(2.0 + 0.02 * i, 0.55 + 0.02 * i, 0.05 + 0.02 * i);
+  }
+
+  BBoxInput bbox;
+  bbox.u = 220.0;
+  bbox.h = 120.0;
+  bbox.area_ratio = 0.2;
+  bbox.lost = false;
+
+  CameraTransform no_tf;
+  no_tf.valid = false;
+  TargetLocalizer phase_a_localizer(params);
+  phase_a_localizer.update(bbox, {}, no_tf, 0.05);
+
+  CameraTransform tf;
+  tf.valid = true;
+  Eigen::Matrix3d rotation;
+  rotation << 0.0, -1.0, 0.0,
+    0.0, 0.0, -1.0,
+    1.0, 0.0, 0.0;
+  tf.base_to_camera.linear() = rotation;
+  TargetLocalizer phase_b_localizer(params);
+  phase_b_localizer.update(bbox, points, tf, 0.05);
+
+  const auto phase_a = phase_a_localizer.get_target();
+  const auto phase_b = phase_b_localizer.get_target();
+  ASSERT_TRUE(phase_a.valid);
+  ASSERT_TRUE(phase_b.valid);
+  EXPECT_EQ(phase_a_localizer.get_phase(), TargetPhase::A);
+  EXPECT_EQ(phase_b_localizer.get_phase(), TargetPhase::B);
+  EXPECT_GT(phase_a.y, 0.0);
+  EXPECT_GT(phase_b.y, 0.0);
+}
+
 int main(int argc, char ** argv)
 {
   testing::InitGoogleTest(&argc, argv);

@@ -1,129 +1,342 @@
 # oni_nav_contoler
 
-鬼ごっこ（鬼役ロボット）向けの **ROS 2 Humble ナビゲーション・制御ノード**（Node 2）です。  
-自己位置推定（EKF）、ターゲット座標のセンサ融合、Acados による NMPC を統合し、3 輪オムニ向けの `cmd_vel` を 20 Hz で出力します。
+鬼ごっこの鬼役ロボット向けの **ROS 2 Humble ナビゲーション・制御ノード**（Node 2）です。
+カメラの BBox、Livox Mid-360（LiDAR / IMU）、オドメトリからターゲットの位置を推定し、Acados の NMPC で 3 輪オムニホイール用の `cmd_vel` を 20 Hz で出力します。
+
+シミュレータ（Gazebo）で調整したパラメータは、実機でも**同じ launch・同じ YAML** で使えます（[パラメータ構成](#パラメータ構成シミュレータと実機)）。
 
 詳細な仕様は [doc/specification.md](doc/specification.md) を参照してください。
 
-## 機能概要
+## 構成と動作
 
-| モジュール | 説明 |
+| モジュール | 役割 |
 |-----------|------|
-| 状態推定器 (EKF) | IMU + オドメトリ融合、スリップ補償 |
-| ターゲット座標特定 | フェーズ A（BBox）/ フェーズ B（LiDAR 視錐台 + DBSCAN） |
-| NMPC (Acados) | ターゲット追従・障害物回避・滑らかさ最適化 |
-| モーション制御 | Node 4 状態連携、減速停止、再探索旋回 |
-| フェイルセーフ | ターゲットロスト検出、`/nav/target_lost` 通知 |
+| 状態推定 (EKF) | IMU で予測し、オドメトリで更新 |
+| ターゲット位置推定 | フェーズ A: BBox の位置と高さから推定（距離 = `K_calib / h`）。フェーズ B: BBox の視錐台内にある LiDAR 点を DBSCAN でクラスタリング |
+| NMPC (Acados) | `base_link` 座標系でターゲットへ追従（SQP-RTI、N = 20、dt = 0.05 s） |
+| フェイルセーフ | BBox が `target_lost_timeout_ms` 以上途切れたらロストと判定し、`/nav/target_lost` で通知 |
+| モーション制御 | Node 4 の状態に応じて、追従・探索旋回・減速停止を切り替え |
 
-## 前提環境
+Node 4（`/system/state`）の状態ごとの挙動:
 
-- Ubuntu 22.04
-- ROS 2 Humble
-- CMake 3.8+
-- Eigen3
-- Python 3（Acados コード生成・モック用）
-- **Acados v0.3.6**（`deps/acados_install` にローカルインストール）
+| `SystemState` | 挙動 | `/nav/debug` の `nav_status` |
+|---------------|------|------------------------------|
+| `IDLE`（起動直後の既定） | 速度 0 | `IDLE` (0) |
+| `CHASE` | NMPC の出力で追従。ロスト中は自動で `LOST` と同じ探索旋回に切り替え、再捕捉したら追従に戻る | `CHASE` (1) / `REACQUIRE` (3) |
+| `LOST` | 並進を `decel_rate` で減速しながら、その場で `reacquire_spin_rate` [rad/s] で左回りに旋回 | `REACQUIRE` (3) |
+| `STOP` | `decel_rate` で減速して停止 | `STOPPED` (4) |
 
-## ワークスペース構成
+`CHASE` でも、次の場合は `cmd_vel` が 0 になります。
 
-`oni_msgs` は別リポジトリです。本リポジトリをワークスペースルートとして、依存パッケージを取得してからビルドします。
+- 最初の BBox を受信する前
+- ターゲットが無効なとき（BBox が消えてからロストと判定されるまでの間も含む）
+- オドメトリを一度も受信していない（EKF が未初期化）
+- Acados なしでビルドされている
+
+## 必要環境
+
+- Ubuntu 22.04 / ROS 2 Humble
+- CMake 3.8 以上、Eigen3
+- Acados v0.3.6（`deps/acados_install` にビルド。手順は下記）
+- [oni_msgs](https://github.com/kei487/oni_msgs)（別リポジトリのメッセージ定義）
+
+## セットアップ
+
+以下では、ワークスペースを `~/oni_ws` として説明します。
+
+### 1. ソースを取得する
+
+colcon ワークスペースの `src/` に置く方法（推奨）:
 
 ```bash
-cd /path/to/oni_nav_contoler
-
-# oni_msgs をワークスペースに取得（初回のみ）
-vcs import < oni_nav.repos
-# または: git clone git@github.com:kei487/oni_msgs.git oni_msgs
+mkdir -p ~/oni_ws/src && cd ~/oni_ws/src
+git clone git@github.com:kei487/oni_nav_contoler.git
+git clone git@github.com:kei487/oni_msgs.git
 ```
 
-## ビルド
+このリポジトリ自体をワークスペースのルートにする場合は、`oni_nav_contoler/` で `vcs import < oni_nav.repos` を実行して `oni_msgs` を取得します。その場合、以下の `~/oni_ws` は `oni_nav_contoler/` に読み替えてください。
+
+### 2. Acados をビルドする（初回のみ）
 
 ```bash
-cd /path/to/oni_nav_contoler
+cd ~/oni_ws/src/oni_nav_contoler
+mkdir -p deps && cd deps
+git clone --depth 1 --branch v0.3.6 https://github.com/acados/acados.git
+cd acados && git submodule update --init --recursive
+mkdir -p build && cd build
+cmake -DACADOS_INSTALL_DIR="$(realpath ../..)/acados_install" \
+      -DACADOS_WITH_QPOASES=ON -DCMAKE_BUILD_TYPE=Release ..
+make -j"$(nproc)" install
+```
+
+`deps/acados_install/lib/libacados.so` ができていれば完了です。`deps/` は `.gitignore` の対象です。
+
+### 3. ビルドする
+
+```bash
+cd ~/oni_ws
 source /opt/ros/humble/setup.bash
-
-# 初回のみ: Acados のビルド（未実施の場合）
-# 手順は doc/specification.md の「Acados セットアップ」を参照
-
-colcon build --symlink-install
+colcon build --symlink-install --packages-up-to oni_nav_controller
 source install/setup.bash
 ```
 
-### テスト
+- CMake が `deps/acados_install` を自動で検出します。別の場所にある場合は `--cmake-args -DACADOS_INSTALL_DIR=/path/to/acados_install` を付けてください。
+- Acados が見つからないと、`Acados not found ... NMPC disabled` という警告が出て、NMPC なしでビルドされます。この状態では追従しません。
+- `install/setup.bash` を source すると、Acados のライブラリパスも `LD_LIBRARY_PATH` に追加されます。
+- `c_generated_code/` の生成コードに関する `unused parameter` の警告は無視して構いません。
+
+### 4. テストする
 
 ```bash
-export LD_LIBRARY_PATH=$PWD/deps/acados_install/lib:$LD_LIBRARY_PATH
+cd ~/oni_ws
 colcon test --packages-select oni_nav_controller
 colcon test-result --verbose
 ```
 
 ## 起動
 
-`exec.bash` が ROS / ワークスペース / Acados ライブラリパスを設定して起動します。
+### 実機
 
 ```bash
-# 本番（実センサ接続時）
-./exec.bash
-
-# モックセンサ付き動作確認
-./exec.bash mock chase
-
-# モード一覧: chase | idle | lost | stop
-./exec.bash mock lost
-./exec.bash --help
+cd ~/oni_ws/src/oni_nav_contoler
+./exec.bash                                              # 共通 YAML のみ
+./exec.bash override_params_file:=$HOME/robot_nav.yaml   # 実機用の上書き YAML を重ねる
 ```
 
-手動起動する場合:
+`exec.bash` は、ワークスペース（`$ONI_WS`、このリポジトリ自身、または `<ws>/src/oni_nav_contoler` の `<ws>`）を探して環境を読み込み、`nav_controller.launch.py` を起動します。`key:=value` の形の引数は、そのまま launch 引数として渡されます。
+
+`ros2 launch` で直接起動することもできます。
 
 ```bash
-source /opt/ros/humble/setup.bash
-source install/setup.bash
-export LD_LIBRARY_PATH=$PWD/deps/acados_install/lib:$LD_LIBRARY_PATH
-
-ros2 launch oni_nav_controller nav_controller.launch.py
-ros2 launch oni_nav_controller mock_nav_test.launch.py mode:=chase
+source ~/oni_ws/install/setup.bash
+ros2 launch oni_nav_controller nav_controller.launch.py override_params_file:=$HOME/robot_nav.yaml
 ```
 
-## トピック（デフォルト）
+起動ログに次の行が出ます。`NMPC DISABLED` になっていないか、トピック名が意図どおりかを確認してください。
 
-| 方向 | トピック | 型 |
-|------|----------|-----|
-| 入力 | `/perception/bbox` | `oni_msgs/BBox` |
-| 入力 | `/livox/imu` | `sensor_msgs/Imu` |
-| 入力 | `/livox/lidar` | `sensor_msgs/PointCloud2` |
-| 入力 | `/odom` | `nav_msgs/Odometry` |
-| 入力 | `/system/state` | `oni_msgs/SystemState` |
-| 出力 | `/cmd_vel` | `geometry_msgs/Twist` |
-| 出力 | `/nav/target_lost` | `std_msgs/Bool` |
-| 出力 | `/nav/debug` | `oni_msgs/NavDebug` |
+```
+NavControllerNode started at 20.0 Hz (NMPC enabled, cmd_vel: /cmd_vel, odom: /odom, lidar: /livox/lidar)
+```
+
+#### launch 引数（`nav_controller.launch.py`）
+
+| 引数 | 既定値 | 説明 |
+|------|--------|------|
+| `params_file` | `share/oni_nav_controller/config/nav_controller.yaml` | 共通パラメータ |
+| `override_params_file` | （空） | ロボットやシミュレータ固有の上書き YAML |
+| `cmd_vel_topic` | （空 = YAML の値） | 出力トピックを上書き |
+| `odom_topic` | （空 = YAML の値） | オドメトリのトピックを上書き |
+| `use_sim_time` | `false` | シミュレーション時刻を使う |
+| `system_state` | （空） | `idle` / `chase` / `lost` / `stop` を指定すると `/system/state` を 10 Hz で publish する（Node 4 なしでの動作確認用） |
+| `respawn` | `false` | ノードが終了したら 2 s 後に再起動する |
+| `log_level` | `info` | ログレベル |
+
+#### 実機での立ち上げ手順
+
+1. センサが届いているか確認します。
+   ```bash
+   ros2 topic hz /livox/lidar /livox/imu /odom /perception/bbox
+   ```
+2. TF を確認します（[TF](#tf) を参照）。
+   ```bash
+   ros2 run tf2_ros tf2_echo base_link <camera_frame>
+   ros2 run tf2_ros tf2_echo base_link livox_frame
+   ```
+3. `system_state:=idle` で起動します。この状態では出力が常に 0 なので、推定値だけを確認できます。ターゲットを前方や左右に置き、`ros2 topic echo /nav/debug` の `p_target` が実際の位置と合っているかを見てください。`p_target` は `base_link` 座標 [m] で、x が前方、**y が左を正**とします。距離がずれる場合は `K_calib` を校正します。
+4. 車輪を浮かせるなどしたうえで `system_state:=chase` で起動し、`cmd_vel` の向きがターゲットの方向と合うことを確認します。
+5. 周囲の安全を確保して実走します。
+
+`system_state:=chase` で起動すると、Node 4 がなくても**ロボットが走り出します**。すぐに止められる状態で実行してください。
+
+### モック（ハードウェアなし）
+
+```bash
+./exec.bash mock chase     # MODE: chase | idle | lost | stop
+```
+
+`mock_nav_inputs.py` が、偽の `/perception/bbox`・`/odom`・`/livox/imu`・`/system/state` を publish します。実センサとぶつかるので、**実機では実行しないでください**。
+
+### シミュレータ（Gazebo）
+
+`omni_sim` リポジトリの `omni_sim_nav_test` パッケージは、この `nav_controller.launch.py` を `override_params_file:=nav_controller_sim.yaml use_sim_time:=true` で起動します。
+
+```bash
+ros2 launch omni_sim_nav_test nav_sim_test.launch.py        # Gazebo GUI + 逃げる赤い円柱
+ros2 launch omni_sim_nav_test nav_headless_test.launch.py   # Gazebo なしのシナリオ試験
+```
+
+詳しい手順は `omni_sim_nav_test/doc/TESTING.md` を参照してください。
+
+## パラメータ構成（シミュレータと実機）
+
+パラメータは次の順に読み込まれ、後のものが優先されます。
+
+1. `params_file`: 共通 YAML（`oni_nav_controller/config/nav_controller.yaml`）
+2. `override_params_file`: 環境ごとの上書き YAML
+3. launch 引数の `cmd_vel_topic` / `odom_topic` / `use_sim_time`
+
+```
+config/nav_controller.yaml（共通。シミュで調整済み）
+ ├─ + omni_sim_nav_test/config/nav_controller_sim.yaml       → Gazebo
+ ├─ + omni_sim_nav_test/config/nav_controller_headless.yaml  → headless 試験
+ └─ + 実機用の上書き YAML（例: ~/robot_nav.yaml）            → 実機
+```
+
+- **挙動の調整値は共通 YAML に置きます**（探索旋回、ロスト判定、減速、EKF ノイズ、クラスタリングなど）。シミュで調整した値が、そのまま実機でも使われます。たとえば探索旋回の `reacquire_spin_rate: 0.8` はシミュで決めた値で、0.3 では探索が遅すぎました。
+- **上書き YAML には、ハードウェアで決まる値だけを書きます**（トピック名、フレーム名、カメラ、`K_calib` など）。シミュ用の上書き YAML は、Gazebo のカメラ（1920×1080、HFOV 120°）と高さ 1.0 m の円柱に合わせた値なので、実機には流用できません。
+- 型が double のパラメータは、YAML でも `300.0` のように小数で書いてください。整数で書くと型エラーになり、ノードが起動しません。
+
+### 実機用の上書き YAML の例
+
+640×480・VFOV 45° のカメラで、身長 1.7 m の人を追う場合の例です。値はロボットに合わせて変えてください。
+
+```yaml
+# ~/robot_nav.yaml
+nav_controller_node:
+  ros__parameters:
+    cmd_vel_topic: "/omnidirectional_controller/cmd_vel_unstamped"
+    odom_topic: "/omnidirectional_controller/odom"
+    camera_frame: "camera_color_optical_frame"
+    image_width: 640.0
+    image_height: 480.0
+    camera_h_fov: 1.0471975511965976   # 60 deg
+    camera_v_fov: 0.7853981633974483   # 45 deg
+    K_calib: 985.0                     # fy (579) x 1.7 m
+    h_thresh: 330.0                    # フェーズ B へ切り替える距離は約 3 m（985 / 3）
+    h_hysteresis: 30.0
+```
+
+### 実機に合わせて決める値
+
+| パラメータ | 決め方 |
+|-----------|--------|
+| `cmd_vel_topic` / `odom_topic` | 足回りのコントローラに合わせます。ros2_control の `omnidirectional_controller` なら上の例のとおりです。`cmd_vel` は `geometry_msgs/Twist` で、x 前方・y 左・反時計回りを正とします |
+| `lidar_topic` / `imu_topic` | livox_ros_driver2 の出力に合わせます。点群は PointCloud2 で出力する設定（`xfer_format: 0` または `2`）にしてください |
+| `base_frame` / `camera_frame` | TF 上のフレーム名 |
+| `image_width` / `image_height` / `camera_h_fov` / `camera_v_fov` | BBox を検出している画像の解像度と画角 [rad] |
+| `K_calib` | フェーズ A の距離 = `K_calib / h`（h は BBox の高さ [px]）。理論値は `K_calib = f_y × ターゲットの高さ [m]`、`f_y = (image_height / 2) / tan(camera_v_fov / 2)` です。実測で合わせる場合は、距離 d [m] で測った BBox の高さ h [px] から `K_calib = h × d` とします |
+| `h_thresh` / `h_hysteresis` | フェーズ B に切り替えたい距離 d_B から `h_thresh ≈ K_calib / d_B` とします。`h ≥ h_thresh + h_hysteresis` かつ LiDAR クラスタが `lidar_stable_frames` 回続けて得られたらフェーズ B へ、`h < h_thresh − h_hysteresis` またはクラスタが得られなくなったらフェーズ A に戻ります |
+| `dbscan_eps` / `dbscan_min_pts` / `leg_cluster_*` | フェーズ B で人（脚）として採用するクラスタの条件 |
+
+- 既定値の `K_calib: 200` は、既定のカメラ設定（640×480・VFOV 45°）と身長 1.7 m から計算した値（約 985）と大きく異なります。実機のカメラと検出器で必ず校正してください。
+- ターゲットが画像の上下にはみ出す距離では BBox の高さが頭打ちになり、距離を実際より遠く見積もります。
+
+### NMPC の上限・重み・障害物
+
+起動時に YAML から反映されるもの:
+
+| パラメータ | 既定 | 意味 |
+|-----------|------|------|
+| `v_max` | 1.0 | 合成速度 \(\sqrt{v_x^2+v_y^2}\) の上限 [m/s] |
+| `omega_max` / `a_max` / `alpha_max` | 2.0 / 2.0 / 4.0 | 角速度・並進加速度（軸ごと）・角加速度の上限 |
+| `d_safe` | 0.4 | ロボット中心から障害物点までの安全距離 [m]（機体半径を含む） |
+| `obstacle_weight` | 50.0 | 障害物バリアの重み（0 で無効） |
+| `heading_weight` | 100.0 | カメラをターゲット方向へ向けるコストの重み（0 で向き自由） |
+| `obstacle_min/max_height` / `obstacle_min/max_range` | 0.05–1.5 / 0.2–3.0 | 障害物として拾う LiDAR 点の帯域 [m] |
+| `target_exclude_radius` | 0.5 | ターゲット近傍の点を障害物から除外 [m] |
+| `bbox_timeout_ms` / `lidar_timeout_ms` | 500 | BBox / LiDAR がこの時間届かないと停止 / 障害物無効 |
+
+生成コードに固定（YAML を変えても無視され、起動時に WARN）:
+
+| 項目 | 値 |
+|------|-----|
+| ホライゾン / 刻み | N = 20 / dt = 0.05 s |
+| 位置・入力重み | Q = 10、R = 0.1、S = 1.0 |
+| 障害物スロット数 | 16（予測軌道に近い点を間引いて選択） |
+
+障害物コストは各ステージの位置の関数です。前回解を 1 ステージずらしてウォームスタートし、QP 失敗時は減速します。
+
+再生成（CasADi 3.6.6・`t_renderer`・`future_fstrings` が必要）:
+
+```bash
+cd ~/oni_ws
+source scripts/setup_oni_env.bash
+# 初回だけ: deps/acados_venv（--without-pip --system-site-packages）に
+# casadi・future-fstrings・editable な acados_template を入れ、
+# deps/acados/bin/t_renderer を置く
+export ACADOS_SOURCE_DIR=~/oni_ws/src/oni_nav_contoler/deps/acados
+cd /tmp
+~/oni_ws/src/oni_nav_contoler/deps/acados_venv/bin/python \
+  ~/oni_ws/src/oni_nav_contoler/oni_nav_controller/scripts/generate_nmpc_solver.py
+cd ~/oni_ws && colcon build --symlink-install --packages-select oni_nav_controller \
+  --allow-overriding oni_nav_controller
+```
+
+## トピック
+
+| 方向 | パラメータ | 既定のトピック | 型 | QoS |
+|------|-----------|---------------|-----|-----|
+| 入力 | `bbox_topic` | `/perception/bbox` | `oni_msgs/BBox` | SensorData（BEST_EFFORT） |
+| 入力 | `imu_topic` | `/livox/imu` | `sensor_msgs/Imu` | SensorData |
+| 入力 | `lidar_topic` | `/livox/lidar` | `sensor_msgs/PointCloud2` | SensorData |
+| 入力 | `odom_topic` | `/odom` | `nav_msgs/Odometry` | SensorData |
+| 入力 | `system_state_topic` | `/system/state` | `oni_msgs/SystemState` | RELIABLE, depth 10 |
+| 出力 | `cmd_vel_topic` | `/cmd_vel` | `geometry_msgs/Twist` | RELIABLE, depth 10 |
+| 出力 | `target_lost_topic` | `/nav/target_lost` | `std_msgs/Bool` | RELIABLE, depth 10 |
+| 出力 | `debug_topic` | `/nav/debug` | `oni_msgs/NavDebug` | RELIABLE, depth 10 |
+
+- SensorData（BEST_EFFORT）の購読は、RELIABLE と BEST_EFFORT のどちらの publisher からも受信できます。
+- RELIABLE で publish している `cmd_vel` は、どちらの QoS の subscriber にも届きます。
+- Node 1 は、ターゲットを検出できないときも `lost: true` の BBox を **毎フレーム** publish し続けてください。`bbox_timeout_ms` 以上途切れると検出器故障とみなし、探索旋回も止めます。
+
+## TF
+
+| TF | 用途 | 無い場合 |
+|----|------|----------|
+| `base_frame` → `camera_frame` | フェーズ B の視錐台の計算 | フェーズ B を使わない（`Camera TF lookup failed` の WARN） |
+| `base_frame` → 点群の `frame_id`（livox_ros_driver2 の既定は `livox_frame`） | 点群を `base_link` に変換 | 点群を使わない。フェーズ B も障害物も無効（`LiDAR TF lookup failed` の WARN） |
+
+URDF（robot_state_publisher）か `static_transform_publisher` で配信してください。IMU は TF で変換せず、そのまま `base_link` の値として扱います。
+
+## 動作確認とトラブルシュート
+
+```bash
+ros2 topic echo /nav/debug        # phase（0 = A, 1 = B）、nav_status、p_target（base_link [m]）、x_est
+ros2 topic hz /cmd_vel            # 20 Hz
+ros2 topic echo /nav/target_lost
+ros2 param get /nav_controller_node reacquire_spin_rate
+```
+
+| 症状 | 確認すること |
+|------|-------------|
+| ロボットが動かない | `/system/state` が `CHASE` か（既定は `IDLE`）。オドメトリが届いているか。起動ログが `NMPC enabled` か。`cmd_vel` のトピック名が足回りと一致しているか。BBox が `lost: false` で届いているか |
+| 起動直後に `error while loading shared libraries` で落ちる | `install/setup.bash` を source したか。`deps/acados_install` が存在するか（別の場所なら `ACADOS_INSTALL_DIR` を設定） |
+| ターゲットと左右逆に動く | カメラ画像が左右反転していないか。`p_target` の y が、ターゲットが左にいるとき正になっているか |
+| 距離がずれる | `K_calib` の校正（[実機に合わせて決める値](#実機に合わせて決める値)） |
+| フェーズ B に入らない | カメラの TF（WARN）、`h_thresh`、`leg_cluster_*` |
+| 起動時に `InvalidParameterTypeException` が出る | double のパラメータを整数で書いていないか |
+
+## 既知の制限
+
+- 近距離（おおよそ 1 m 未満）でフェーズ B のクラスタ推定が BBox の方位からずれると、NMPC が誤った位置へ向かい、ターゲットが画角外へ出ることがあります（`v_max` 1.0 の逃走試験で観測）。`v_max` 0.5 では発生しにくいです。
+- 探索はその場での左回りの旋回だけです。
+- LiDAR の TF は点群のタイムスタンプで検索し、最大 0.1 s 待ちます。
+- 実機での NMPC の重みと EKF ノイズは未調整です。
 
 ## パッケージ構成
 
 ```
-oni_nav_contoler/             # ワークスペースルート
-├── exec.bash                 # 起動スクリプト
-├── oni_nav.repos             # vcs import 用（oni_msgs）
+oni_nav_contoler/
+├── exec.bash                        # 起動スクリプト（実機 / モック）
+├── oni_nav.repos                    # vcs import 用（oni_msgs）
 ├── doc/
-│   ├── specification.md      # 仕様書（本ドキュメントの詳細版）
-│   ├── requirement.txt     # 要件定義（原文）
-│   └── plan.md               # 開発計画
-├── oni_msgs/                 # 別リポジトリ（vcs import / git clone）
-├── oni_nav_controller/       # メインノード
-│   ├── config/nav_controller.yaml
-│   ├── launch/
-│   ├── scripts/              # NMPC 生成・モック用
-│   └── c_generated_code/     # Acados 生成 C コード
-└── deps/                     # Acados（.gitignore）
+│   ├── specification.md             # 仕様書
+│   ├── requirement.txt              # 要件定義（原文）
+│   └── plan.md                      # 開発計画
+├── deps/                            # Acados（.gitignore 対象）
+└── oni_nav_controller/
+    ├── config/nav_controller.yaml   # 共通パラメータ（シミュで調整済み）
+    ├── launch/
+    │   ├── nav_controller.launch.py # 実機用。シミュもこれを include する
+    │   └── mock_nav_test.launch.py  # モックセンサ付き
+    ├── env-hooks/                   # Acados のライブラリパスを setup.bash に登録
+    ├── scripts/
+    │   ├── generate_nmpc_solver.py  # NMPC のコード生成
+    │   └── mock_nav_inputs.py       # モック入力
+    ├── c_generated_code/            # Acados の生成コード
+    ├── include/ src/ test/
+    └── CMakeLists.txt
 ```
-
-関連リポジトリ: [oni_msgs](https://github.com/kei487/oni_msgs) — カスタムメッセージ定義
-
-## パラメータ
-
-主要パラメータは `oni_nav_controller/config/nav_controller.yaml` で設定します。  
-トピック名、EKF ノイズ、ターゲット追従閾値、NMPC 制約、フェイルセーフ時間などを含みます。
-
-**注意**: `double` 型パラメータは YAML 上で `300.0` のように小数表記にしてください（例: `target_lost_timeout_ms`）。
 
 ## ドキュメント
 
@@ -131,7 +344,7 @@ oni_nav_contoler/             # ワークスペースルート
 |----------|------|
 | [doc/specification.md](doc/specification.md) | システム仕様書（インターフェース・アルゴリズム・実装） |
 | [doc/requirement.txt](doc/requirement.txt) | 要件定義書 |
-| [doc/plan.md](doc/plan.md) | 開発フェーズ計画 |
+| [doc/plan.md](doc/plan.md) | 開発フェーズの計画 |
 
 ## ライセンス
 

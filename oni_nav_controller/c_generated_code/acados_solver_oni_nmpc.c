@@ -39,6 +39,7 @@
 
 // example specific
 #include "oni_nmpc_model/oni_nmpc_model.h"
+#include "oni_nmpc_constraints/oni_nmpc_constraints.h"
 #include "oni_nmpc_cost/oni_nmpc_cost.h"
 
 
@@ -170,7 +171,7 @@ void oni_nmpc_acados_create_set_plan(ocp_nlp_plan_t* nlp_solver_plan, const int 
     }
     nlp_solver_plan->nlp_constraints[N] = BGH;
 
-    nlp_solver_plan->regularization = NO_REGULARIZE;
+    nlp_solver_plan->regularization = MIRROR;
 }
 
 
@@ -318,6 +319,22 @@ void oni_nmpc_acados_create_setup_functions(oni_nmpc_solver_capsule* capsule)
         capsule->__CAPSULE_FNC__.casadi_work = & __MODEL_BASE_FNC__ ## _work; \
         external_function_external_param_casadi_create(&capsule->__CAPSULE_FNC__ ); \
     } while(false)
+    // constraints.constr_type == "BGH" and dims.nh > 0
+    capsule->nl_constr_h_fun_jac = (external_function_external_param_casadi *) malloc(sizeof(external_function_external_param_casadi)*(N-1));
+    for (int i = 0; i < N-1; i++) {
+        MAP_CASADI_FNC(nl_constr_h_fun_jac[i], oni_nmpc_constr_h_fun_jac_uxt_zt);
+    }
+    capsule->nl_constr_h_fun = (external_function_external_param_casadi *) malloc(sizeof(external_function_external_param_casadi)*(N-1));
+    for (int i = 0; i < N-1; i++) {
+        MAP_CASADI_FNC(nl_constr_h_fun[i], oni_nmpc_constr_h_fun);
+    }
+    
+    capsule->nl_constr_h_fun_jac_hess = (external_function_external_param_casadi *) malloc(sizeof(external_function_external_param_casadi)*(N-1));
+    for (int i = 0; i < N-1; i++) {
+        MAP_CASADI_FNC(nl_constr_h_fun_jac_hess[i], oni_nmpc_constr_h_fun_jac_uxt_zt_hess);
+    }
+    
+
     // external cost
     MAP_CASADI_FNC(ext_cost_0_fun, oni_nmpc_cost_ext_cost_0_fun);
     MAP_CASADI_FNC(ext_cost_0_fun_jac, oni_nmpc_cost_ext_cost_0_fun_jac);
@@ -368,6 +385,10 @@ void oni_nmpc_acados_create_setup_functions(oni_nmpc_solver_capsule* capsule)
     
 
     
+    MAP_CASADI_FNC(nl_constr_h_e_fun_jac, oni_nmpc_constr_h_e_fun_jac_uxt_zt);
+    MAP_CASADI_FNC(nl_constr_h_e_fun, oni_nmpc_constr_h_e_fun);
+    MAP_CASADI_FNC(nl_constr_h_e_fun_jac_hess, oni_nmpc_constr_h_e_fun_jac_uxt_zt_hess);
+    
     // external cost - function
     MAP_CASADI_FNC(ext_cost_e_fun, oni_nmpc_cost_ext_cost_e_fun);
 
@@ -393,6 +414,41 @@ void oni_nmpc_acados_create_set_default_parameters(oni_nmpc_solver_capsule* caps
     const int N = capsule->nlp_solver_plan->N;
     // initialize parameters to nominal value
     double* p = calloc(NP, sizeof(double));
+    p[5] = 0.4;
+    p[6] = 50;
+    p[7] = 100;
+    p[8] = 1000;
+    p[9] = 1000;
+    p[10] = 1000;
+    p[11] = 1000;
+    p[12] = 1000;
+    p[13] = 1000;
+    p[14] = 1000;
+    p[15] = 1000;
+    p[16] = 1000;
+    p[17] = 1000;
+    p[18] = 1000;
+    p[19] = 1000;
+    p[20] = 1000;
+    p[21] = 1000;
+    p[22] = 1000;
+    p[23] = 1000;
+    p[24] = 1000;
+    p[25] = 1000;
+    p[26] = 1000;
+    p[27] = 1000;
+    p[28] = 1000;
+    p[29] = 1000;
+    p[30] = 1000;
+    p[31] = 1000;
+    p[32] = 1000;
+    p[33] = 1000;
+    p[34] = 1000;
+    p[35] = 1000;
+    p[36] = 1000;
+    p[37] = 1000;
+    p[38] = 1000;
+    p[39] = 1000;
 
     for (int i = 0; i <= N; i++) {
         oni_nmpc_acados_update_params(capsule, i, p, NP);
@@ -545,19 +601,13 @@ void oni_nmpc_acados_setup_nlp_in(oni_nmpc_solver_capsule* capsule, const int N,
     // x
     int* idxbx = malloc(NBX * sizeof(int));
     
-    idxbx[0] = 3;
-    idxbx[1] = 4;
-    idxbx[2] = 5;
+    idxbx[0] = 5;
     double* lubx = calloc(2*NBX, sizeof(double));
     double* lbx = lubx;
     double* ubx = lubx + NBX;
     
-    lbx[0] = -1;
-    ubx[0] = 1;
-    lbx[1] = -1;
-    ubx[1] = 1;
-    lbx[2] = -2;
-    ubx[2] = 2;
+    lbx[0] = -2;
+    ubx[0] = 2;
 
     for (int i = 1; i < N; i++)
     {
@@ -571,6 +621,31 @@ void oni_nmpc_acados_setup_nlp_in(oni_nmpc_solver_capsule* capsule, const int N,
 
 
 
+    // set up nonlinear constraints for stage 1 to N-1
+    double* luh = calloc(2*NH, sizeof(double));
+    double* lh = luh;
+    double* uh = luh + NH;
+
+    
+    lh[0] = -10000000000;
+
+    
+    uh[0] = 1;
+
+    for (int i = 1; i < N; i++)
+    {
+        ocp_nlp_constraints_model_set_external_param_fun(nlp_config, nlp_dims, nlp_in, i, "nl_constr_h_fun_jac",
+                                      &capsule->nl_constr_h_fun_jac[i-1]);
+        ocp_nlp_constraints_model_set_external_param_fun(nlp_config, nlp_dims, nlp_in, i, "nl_constr_h_fun",
+                                      &capsule->nl_constr_h_fun[i-1]);
+        
+        ocp_nlp_constraints_model_set_external_param_fun(nlp_config, nlp_dims, nlp_in, i,
+                                      "nl_constr_h_fun_jac_hess", &capsule->nl_constr_h_fun_jac_hess[i-1]);
+        
+        ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, i, "lh", lh);
+        ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, i, "uh", uh);
+    }
+    free(luh);
 
 
 
@@ -580,19 +655,13 @@ void oni_nmpc_acados_setup_nlp_in(oni_nmpc_solver_capsule* capsule, const int N,
     // x
     int* idxbx_e = malloc(NBXN * sizeof(int));
     
-    idxbx_e[0] = 3;
-    idxbx_e[1] = 4;
-    idxbx_e[2] = 5;
+    idxbx_e[0] = 5;
     double* lubx_e = calloc(2*NBXN, sizeof(double));
     double* lbx_e = lubx_e;
     double* ubx_e = lubx_e + NBXN;
     
-    lbx_e[0] = -1;
-    ubx_e[0] = 1;
-    lbx_e[1] = -1;
-    ubx_e[1] = 1;
-    lbx_e[2] = -2;
-    ubx_e[2] = 2;
+    lbx_e[0] = -2;
+    ubx_e[0] = 2;
     ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, N, "idxbx", idxbx_e);
     ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, N, "lbx", lbx_e);
     ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, N, "ubx", ubx_e);
@@ -610,6 +679,25 @@ void oni_nmpc_acados_setup_nlp_in(oni_nmpc_solver_capsule* capsule, const int N,
 
 
 
+    // set up nonlinear constraints for last stage
+    double* luh_e = calloc(2*NHN, sizeof(double));
+    double* lh_e = luh_e;
+    double* uh_e = luh_e + NHN;
+    
+    lh_e[0] = -10000000000;
+
+    
+    uh_e[0] = 1;
+
+    ocp_nlp_constraints_model_set_external_param_fun(nlp_config, nlp_dims, nlp_in, N, "nl_constr_h_fun_jac", &capsule->nl_constr_h_e_fun_jac);
+    ocp_nlp_constraints_model_set_external_param_fun(nlp_config, nlp_dims, nlp_in, N, "nl_constr_h_fun", &capsule->nl_constr_h_e_fun);
+    
+    ocp_nlp_constraints_model_set_external_param_fun(nlp_config, nlp_dims, nlp_in, N, "nl_constr_h_fun_jac_hess",
+                                  &capsule->nl_constr_h_e_fun_jac_hess);
+    
+    ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, N, "lh", lh_e);
+    ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, N, "uh", uh_e);
+    free(luh_e);
 }
 
 
@@ -682,6 +770,8 @@ int with_solution_sens_wrt_params = false;
     int qp_solver_cond_N;const int qp_solver_cond_N_ori = 20;
     qp_solver_cond_N = N < qp_solver_cond_N_ori ? N : qp_solver_cond_N_ori; // use the minimum value here
     ocp_nlp_solver_opts_set(nlp_config, nlp_opts, "qp_cond_N", &qp_solver_cond_N);
+    double reg_epsilon = 0.0001;
+    ocp_nlp_solver_opts_set(nlp_config, nlp_opts, "reg_epsilon", &reg_epsilon);
 
     int nlp_solver_ext_qp_res = 0;
     ocp_nlp_solver_opts_set(nlp_config, nlp_opts, "ext_qp_res", &nlp_solver_ext_qp_res);
@@ -897,7 +987,7 @@ int oni_nmpc_acados_update_params(oni_nmpc_solver_capsule* capsule, int stage, d
 {
     int solver_status = 0;
 
-    int casadi_np = 6;
+    int casadi_np = 40;
     if (casadi_np != np) {
         printf("acados_update_params: trying to set %i parameters for external functions."
             " External function has %i parameters. Exiting.\n", np, casadi_np);
@@ -989,6 +1079,18 @@ int oni_nmpc_acados_free(oni_nmpc_solver_capsule* capsule)
     
 
     // constraints
+    for (int i = 0; i < N-1; i++)
+    {
+        external_function_external_param_casadi_free(&capsule->nl_constr_h_fun_jac[i]);
+        external_function_external_param_casadi_free(&capsule->nl_constr_h_fun[i]);
+        external_function_external_param_casadi_free(&capsule->nl_constr_h_fun_jac_hess[i]);
+    }
+    free(capsule->nl_constr_h_fun_jac);
+    free(capsule->nl_constr_h_fun);
+    free(capsule->nl_constr_h_fun_jac_hess);
+    external_function_external_param_casadi_free(&capsule->nl_constr_h_e_fun_jac);
+    external_function_external_param_casadi_free(&capsule->nl_constr_h_e_fun);
+    external_function_external_param_casadi_free(&capsule->nl_constr_h_e_fun_jac_hess);
 
     return 0;
 }

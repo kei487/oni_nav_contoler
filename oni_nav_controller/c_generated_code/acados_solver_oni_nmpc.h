@@ -39,8 +39,8 @@
 #define ONI_NMPC_NX     6
 #define ONI_NMPC_NZ     0
 #define ONI_NMPC_NU     3
-#define ONI_NMPC_NP     6
-#define ONI_NMPC_NBX    3
+#define ONI_NMPC_NP     40
+#define ONI_NMPC_NBX    1
 #define ONI_NMPC_NBX0   6
 #define ONI_NMPC_NBU    3
 #define ONI_NMPC_NSBX   0
@@ -58,14 +58,14 @@
 #define ONI_NMPC_NS0    0
 #define ONI_NMPC_NSN    0
 #define ONI_NMPC_NG     0
-#define ONI_NMPC_NBXN   3
+#define ONI_NMPC_NBXN   1
 #define ONI_NMPC_NGN    0
 #define ONI_NMPC_NY0    0
 #define ONI_NMPC_NY     0
 #define ONI_NMPC_NYN    0
 #define ONI_NMPC_N      20
-#define ONI_NMPC_NH     0
-#define ONI_NMPC_NHN    0
+#define ONI_NMPC_NH     1
+#define ONI_NMPC_NHN    1
 #define ONI_NMPC_NH0    0
 #define ONI_NMPC_NPHI0  0
 #define ONI_NMPC_NPHI   0
@@ -127,12 +127,18 @@ typedef struct oni_nmpc_solver_capsule
 
 
     // constraints
+    external_function_external_param_casadi *nl_constr_h_fun_jac;
+    external_function_external_param_casadi *nl_constr_h_fun;
+    external_function_external_param_casadi *nl_constr_h_fun_jac_hess;
 
 
 
 
 
 
+    external_function_external_param_casadi nl_constr_h_e_fun_jac;
+    external_function_external_param_casadi nl_constr_h_e_fun;
+    external_function_external_param_casadi nl_constr_h_e_fun_jac_hess;
 
 } oni_nmpc_solver_capsule;
 

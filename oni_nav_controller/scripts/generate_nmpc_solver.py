@@ -6,14 +6,22 @@ import sys
 
 import numpy as np
 from acados_template import AcadosModel, AcadosOcp, AcadosOcpSolver
-from casadi import SX, cos, sin, vertcat, fmax
+from casadi import SX, cos, fmax, sin, sqrt, vertcat
 
-# Default weights (overridden at runtime via parameter updates where applicable)
+# Cost weights, horizon and the number of obstacle slots are compiled in.
+# Limits, D_SAFE, W_OBSTACLE and W_HEADING are only defaults:
+# nav_controller_node sets them from nav_controller.yaml at runtime.
 Q_XY = 10.0
 R_VAL = 0.1
 S_VAL = 1.0
 D_SAFE = 0.4
-W_BARRIER = 50.0
+W_OBSTACLE = 50.0
+W_HEADING = 100.0
+# Keeps the heading cost smooth at the target [m^2].
+HEADING_EPS_SQ = 0.0025
+# The heading cost fades out within about this distance of the target, or it
+# would hold the robot back from reaching it [m^2].
+HEADING_FADE_SQ = 0.09
 
 V_MAX = 1.0
 OMEGA_MAX = 2.0
@@ -23,6 +31,40 @@ ALPHA_MAX = 4.0
 N_HORIZON = 20
 DT = 0.05
 
+# acados treats bounds at or beyond this value as absent.
+ACADOS_INFTY = 1.0e10
+
+# Parameter layout (mirrored in src/nmpc_solver.cpp):
+#   tx, ty, u_prev(3), d_safe, w_obstacle, w_heading, then N_OBSTACLES (x, y) pairs
+N_OBSTACLES = 16
+NP_FIXED = 8
+NP_TOTAL = NP_FIXED + 2 * N_OBSTACLES
+# Unused obstacle slots are parked this far away so that they cost nothing.
+OBSTACLE_PARKED = 1.0e3
+
+
+def heading_cost(x, p):
+    """w_heading * (1 - cos) of the angle between the heading and the target direction."""
+    dx = p[0] - x[0]
+    dy = p[1] - x[1]
+    d_sq = dx * dx + dy * dy
+    forward = cos(x[2]) * dx + sin(x[2]) * dy
+    misalignment = 1 - forward / sqrt(d_sq + HEADING_EPS_SQ)
+    return p[7] * misalignment * d_sq / (d_sq + HEADING_FADE_SQ)
+
+
+def obstacle_cost(px, py, p):
+    d_safe = p[5]
+    w_obstacle = p[6]
+    cost = 0
+    for i in range(N_OBSTACLES):
+        dx = px - p[NP_FIXED + 2 * i]
+        dy = py - p[NP_FIXED + 2 * i + 1]
+        d_sq = dx * dx + dy * dy
+        d = sqrt(d_sq + 1e-6)
+        cost += w_obstacle * fmax(0, d_safe - d) ** 2 / (d_sq + 0.01)
+    return cost
+
 
 def export_oni_nmpc_model() -> AcadosModel:
     model = AcadosModel()
@@ -30,7 +72,7 @@ def export_oni_nmpc_model() -> AcadosModel:
 
     x = SX.sym("x", 6)  # px, py, theta, vx, vy, omega
     u = SX.sym("u", 3)  # ax, ay, alpha
-    p = SX.sym("p", 6)  # tx, ty, u_prev(3), d_min
+    p = SX.sym("p", NP_TOTAL)
 
     theta = x[2]
     vx = x[3]
@@ -49,21 +91,27 @@ def export_oni_nmpc_model() -> AcadosModel:
     target_x = p[0]
     target_y = p[1]
     u_prev = p[2:5]
-    d_min = p[5]
 
     tracking = Q_XY * ((x[0] - target_x) ** 2 + (x[1] - target_y) ** 2)
     control_cost = R_VAL * (u[0] ** 2 + u[1] ** 2 + u[2] ** 2)
     smooth_cost = S_VAL * (
         (u[0] - u_prev[0]) ** 2 + (u[1] - u_prev[1]) ** 2 + (u[2] - u_prev[2]) ** 2
     )
-    barrier = W_BARRIER * (fmax(0, D_SAFE - d_min) ** 2) / (d_min * d_min + 0.01)
+    obstacles = obstacle_cost(x[0], x[1], p)
+    # The camera looks forward, so the target has to stay in front.
+    heading = heading_cost(x, p)
 
     model.f_expl_expr = x_dot
     model.x = x
     model.u = u
     model.p = p
-    model.cost_expr_ext_cost = tracking + control_cost + smooth_cost + barrier
-    model.cost_expr_ext_cost_e = Q_XY * ((x[0] - target_x) ** 2 + (x[1] - target_y) ** 2)
+    model.cost_expr_ext_cost = tracking + control_cost + smooth_cost + obstacles + heading
+    model.cost_expr_ext_cost_e = tracking + obstacles + heading
+
+    # Bounding vx and vy separately would allow sqrt(2) * V_MAX diagonally,
+    # and the optimum then turns the camera away from the target.
+    model.con_h_expr = vx ** 2 + vy ** 2
+    model.con_h_expr_e = vx ** 2 + vy ** 2
 
     return model
 
@@ -81,29 +129,41 @@ def create_ocp() -> AcadosOcp:
 
     nx = 6
     nu = 3
-    np_param = 6
 
-    ocp.dims.np = np_param
-    ocp.parameter_values = np.zeros(np_param)
+    ocp.dims.np = NP_TOTAL
+    ocp.parameter_values = np.concatenate([
+        np.zeros(5),
+        [D_SAFE, W_OBSTACLE, W_HEADING],
+        np.full(2 * N_OBSTACLES, OBSTACLE_PARKED),
+    ])
 
     # Control bounds
     ocp.constraints.lbu = np.array([-A_MAX, -A_MAX, -ALPHA_MAX])
     ocp.constraints.ubu = np.array([A_MAX, A_MAX, ALPHA_MAX])
     ocp.constraints.idxbu = np.arange(nu)
 
-    # Velocity state bounds (vx, vy, omega)
-    ocp.constraints.idxbx = np.array([3, 4, 5])
-    ocp.constraints.lbx = np.array([-V_MAX, -V_MAX, -OMEGA_MAX])
-    ocp.constraints.ubx = np.array([V_MAX, V_MAX, OMEGA_MAX])
+    # Angular velocity bound; translation is limited by con_h_expr.
+    ocp.constraints.idxbx = np.array([5])
+    ocp.constraints.lbx = np.array([-OMEGA_MAX])
+    ocp.constraints.ubx = np.array([OMEGA_MAX])
 
-    ocp.constraints.idxbx_e = np.array([3, 4, 5])
-    ocp.constraints.lbx_e = np.array([-V_MAX, -V_MAX, -OMEGA_MAX])
-    ocp.constraints.ubx_e = np.array([V_MAX, V_MAX, OMEGA_MAX])
+    ocp.constraints.idxbx_e = np.array([5])
+    ocp.constraints.lbx_e = np.array([-OMEGA_MAX])
+    ocp.constraints.ubx_e = np.array([OMEGA_MAX])
+
+    # Upper bound only: a lower bound on vx^2 + vy^2 would forbid braking
+    # once linearized.
+    ocp.constraints.lh = np.array([-ACADOS_INFTY])
+    ocp.constraints.uh = np.array([V_MAX ** 2])
+    ocp.constraints.lh_e = np.array([-ACADOS_INFTY])
+    ocp.constraints.uh_e = np.array([V_MAX ** 2])
 
     ocp.constraints.x0 = np.zeros(nx)
 
     ocp.solver_options.qp_solver = "PARTIAL_CONDENSING_HPIPM"
     ocp.solver_options.hessian_approx = "EXACT"
+    # The obstacle cost is non-convex; HPIPM needs a positive definite Hessian.
+    ocp.solver_options.regularize_method = "MIRROR"
     ocp.solver_options.integrator_type = "ERK"
     ocp.solver_options.sim_method_num_stages = 4
     ocp.solver_options.sim_method_num_steps = 1
@@ -121,10 +181,12 @@ def main() -> int:
     os.makedirs(output_dir, exist_ok=True)
 
     ocp = create_ocp()
+    # acados defaults to ./c_generated_code relative to the current directory
+    ocp.code_export_directory = os.path.join(pkg_dir, "c_generated_code")
     json_path = os.path.join(output_dir, "oni_nmpc.json")
 
     AcadosOcpSolver.generate(ocp, json_file=json_path, simulink_opts=None, cmake_builder=None)
-    print(f"Generated NMPC solver in: {output_dir}")
+    print(f"Generated NMPC solver in: {ocp.code_export_directory} (json: {json_path})")
     return 0
 
 

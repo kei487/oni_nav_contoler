@@ -2,6 +2,7 @@
 #define ONI_NAV_CONTROLLER__NAV_CONTROLLER_NODE_HPP_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,8 @@ private:
   std::string debug_topic_;
   std::string base_frame_{"base_link"};
   std::string camera_frame_{"camera_optical_frame"};
+  double bbox_timeout_ms_{500.0};
+  double lidar_timeout_ms_{500.0};
 
   // Subscribers
   rclcpp::Subscription<oni_msgs::msg::BBox>::SharedPtr bbox_sub_;
@@ -92,6 +95,8 @@ private:
   sensor_msgs::msg::Imu::SharedPtr latest_imu_;
   sensor_msgs::msg::PointCloud2::SharedPtr latest_lidar_;
   nav_msgs::msg::Odometry::SharedPtr latest_odom_;
+  rclcpp::Time last_bbox_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_lidar_time_{0, 0, RCL_ROS_TIME};
 
   uint64_t control_loop_count_{0};
 

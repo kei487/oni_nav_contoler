@@ -15,6 +15,12 @@ set(ONI_NMPC_SOURCES
   oni_nmpc_cost/oni_nmpc_cost_ext_cost_e_fun.c
   oni_nmpc_cost/oni_nmpc_cost_ext_cost_e_fun_jac.c
   oni_nmpc_cost/oni_nmpc_cost_ext_cost_e_fun_jac_hess.c
+  oni_nmpc_constraints/oni_nmpc_constr_h_fun.c
+  oni_nmpc_constraints/oni_nmpc_constr_h_fun_jac_uxt_zt.c
+  oni_nmpc_constraints/oni_nmpc_constr_h_fun_jac_uxt_zt_hess.c
+  oni_nmpc_constraints/oni_nmpc_constr_h_e_fun.c
+  oni_nmpc_constraints/oni_nmpc_constr_h_e_fun_jac_uxt_zt.c
+  oni_nmpc_constraints/oni_nmpc_constr_h_e_fun_jac_uxt_zt_hess.c
 )
 
 add_library(oni_nmpc_acados STATIC ${ONI_NMPC_SOURCES})

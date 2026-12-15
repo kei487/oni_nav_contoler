@@ -101,11 +101,17 @@ struct NmpcParams
 {
   int horizon_N{20};
   double dt{0.05};
-  double v_max{1.0};
+  double v_max{1.0};  // limits sqrt(vx^2 + vy^2)
   double omega_max{2.0};
   double a_max{2.0};
   double alpha_max{4.0};
   double d_safe{0.4};
+  double obstacle_weight{50.0};
+  double heading_weight{100.0};
+  double obstacle_min_height{0.05};
+  double obstacle_max_height{1.5};
+  double obstacle_min_range{0.2};
+  double obstacle_max_range{3.0};
   double target_exclude_radius{0.5};
 };
 

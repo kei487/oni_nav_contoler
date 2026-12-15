@@ -20,7 +20,7 @@ MotionController::MotionController(const MotionControllerParams & params)
 }
 
 Velocity3 MotionController::compute(
-  const Velocity3 & desired,
+  const std::optional<Velocity3> & desired,
   uint8_t system_state,
   bool emergency_stop,
   double dt)
@@ -29,17 +29,20 @@ Velocity3 MotionController::compute(
 
   if (system_state == kSystemStop) {
     status_ = NavStatus::STOPPED;
-    last_cmd_.vx = approach_zero(last_cmd_.vx, max_delta);
-    last_cmd_.vy = approach_zero(last_cmd_.vy, max_delta);
-    last_cmd_.omega = approach_zero(last_cmd_.omega, max_delta);
+    decelerate(max_delta);
     return last_cmd_;
   }
 
+  if (system_state == kSystemIdle) {
+    status_ = NavStatus::IDLE;
+    last_cmd_ = {0.0, 0.0, 0.0};
+    return last_cmd_;
+  }
+
+  // Must precede LOST: the search spin is pointless when detections stopped.
   if (emergency_stop) {
     status_ = NavStatus::DECEL;
-    last_cmd_.vx = approach_zero(last_cmd_.vx, max_delta);
-    last_cmd_.vy = approach_zero(last_cmd_.vy, max_delta);
-    last_cmd_.omega = approach_zero(last_cmd_.omega, max_delta);
+    decelerate(max_delta);
     return last_cmd_;
   }
 
@@ -51,17 +54,14 @@ Velocity3 MotionController::compute(
     return last_cmd_;
   }
 
-  if (system_state == kSystemIdle) {
-    status_ = NavStatus::IDLE;
-    last_cmd_ = {0.0, 0.0, 0.0};
-    return last_cmd_;
-  }
-
   if (system_state == kSystemChase) {
+    if (!desired) {
+      status_ = NavStatus::DECEL;
+      decelerate(max_delta);
+      return last_cmd_;
+    }
     status_ = NavStatus::CHASE;
-    last_cmd_.vx = desired.vx;
-    last_cmd_.vy = desired.vy;
-    last_cmd_.omega = desired.omega;
+    last_cmd_ = *desired;
     return last_cmd_;
   }
 
@@ -86,6 +86,13 @@ double MotionController::approach_zero(double value, double max_delta)
     return 0.0;
   }
   return value - std::copysign(max_delta, value);
+}
+
+void MotionController::decelerate(double max_delta)
+{
+  last_cmd_.vx = approach_zero(last_cmd_.vx, max_delta);
+  last_cmd_.vy = approach_zero(last_cmd_.vy, max_delta);
+  last_cmd_.omega = approach_zero(last_cmd_.omega, max_delta);
 }
 
 }  // namespace oni_nav_controller

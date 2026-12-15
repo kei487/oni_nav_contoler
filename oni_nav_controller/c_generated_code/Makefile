@@ -44,6 +44,12 @@ MODEL_OBJ := $(MODEL_SRC:.c=.o)
 
 # optimal control problem - mostly CasADi exports
 OCP_SRC=
+OCP_SRC+= oni_nmpc_constraints/oni_nmpc_constr_h_fun_jac_uxt_zt.c
+OCP_SRC+= oni_nmpc_constraints/oni_nmpc_constr_h_fun.c
+OCP_SRC+= oni_nmpc_constraints/oni_nmpc_constr_h_fun_jac_uxt_zt_hess.c
+OCP_SRC+= oni_nmpc_constraints/oni_nmpc_constr_h_e_fun_jac_uxt_zt.c
+OCP_SRC+= oni_nmpc_constraints/oni_nmpc_constr_h_e_fun.c
+OCP_SRC+= oni_nmpc_constraints/oni_nmpc_constr_h_e_fun_jac_uxt_zt_hess.c
 OCP_SRC+= oni_nmpc_cost/oni_nmpc_cost_ext_cost_0_fun.c
 OCP_SRC+= oni_nmpc_cost/oni_nmpc_cost_ext_cost_0_fun_jac.c
 OCP_SRC+= oni_nmpc_cost/oni_nmpc_cost_ext_cost_0_fun_jac_hess.c
@@ -86,8 +92,8 @@ OBJ+= $(OCP_OBJ)
 EXTERNAL_DIR=
 EXTERNAL_LIB=
 
-INCLUDE_PATH = /home/keitaro/cursor_ws/oni_nav_contoler/deps/acados/include
-LIB_PATH = /home/keitaro/cursor_ws/oni_nav_contoler/deps/acados/lib
+INCLUDE_PATH = /home/keitaro/oni_ws/src/oni_nav_contoler/deps/acados/include
+LIB_PATH = /home/keitaro/oni_ws/src/oni_nav_contoler/deps/acados/lib
 
 # preprocessor flags for make's implicit rules
 CPPFLAGS+= -I$(INCLUDE_PATH)
@@ -150,7 +156,7 @@ ocp_cython_c: ocp_shared_lib
 	-o acados_ocp_solver_pyx.c \
 	-I $(INCLUDE_PATH)/../interfaces/acados_template/acados_template \
 	$(INCLUDE_PATH)/../interfaces/acados_template/acados_template/acados_ocp_solver_pyx.pyx \
-	-I /home/keitaro/cursor_ws/oni_nav_contoler/oni_nav_controller/c_generated_code \
+	-I /home/keitaro/oni_ws/src/oni_nav_contoler/oni_nav_controller/c_generated_code \
 
 ocp_cython_o: ocp_cython_c
 	$(CC) $(ACADOS_FLAGS) -c -O2 \
@@ -177,7 +183,7 @@ sim_cython_c: sim_shared_lib
 	-o acados_sim_solver_pyx.c \
 	-I $(INCLUDE_PATH)/../interfaces/acados_template/acados_template \
 	$(INCLUDE_PATH)/../interfaces/acados_template/acados_template/acados_sim_solver_pyx.pyx \
-	-I /home/keitaro/cursor_ws/oni_nav_contoler/oni_nav_controller/c_generated_code \
+	-I /home/keitaro/oni_ws/src/oni_nav_contoler/oni_nav_controller/c_generated_code \
 
 sim_cython_o: sim_cython_c
 	$(CC) $(ACADOS_FLAGS) -c -O2 \

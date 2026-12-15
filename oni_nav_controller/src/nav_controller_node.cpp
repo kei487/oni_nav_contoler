@@ -61,6 +61,8 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   failsafe_params.use_dead_reckon_on_occlusion =
     declare_parameter<bool>("use_dead_reckon_on_occlusion", true);
   target_localizer_ = TargetLocalizer(target_params, failsafe_params);
+  bbox_timeout_ms_ = declare_parameter<double>("bbox_timeout_ms", 500.0);
+  lidar_timeout_ms_ = declare_parameter<double>("lidar_timeout_ms", 500.0);
 
   MotionControllerParams motion_params;
   motion_params.decel_rate = declare_parameter<double>("decel_rate", 2.0);
@@ -76,10 +78,44 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   nmpc_params.a_max = declare_parameter<double>("a_max", 2.0);
   nmpc_params.alpha_max = declare_parameter<double>("alpha_max", 4.0);
   nmpc_params.d_safe = declare_parameter<double>("d_safe", 0.4);
+  nmpc_params.obstacle_weight = declare_parameter<double>("obstacle_weight", 50.0);
+  nmpc_params.heading_weight = declare_parameter<double>("heading_weight", 100.0);
+  nmpc_params.obstacle_min_height = declare_parameter<double>("obstacle_min_height", 0.05);
+  nmpc_params.obstacle_max_height = declare_parameter<double>("obstacle_max_height", 1.5);
+  nmpc_params.obstacle_min_range = declare_parameter<double>("obstacle_min_range", 0.2);
+  nmpc_params.obstacle_max_range = declare_parameter<double>("obstacle_max_range", 3.0);
+  nmpc_params.target_exclude_radius = declare_parameter<double>("target_exclude_radius", 0.5);
   nmpc_enabled_ = nmpc_solver_.initialize(nmpc_params);
   if (!nmpc_enabled_) {
-    RCLCPP_WARN(get_logger(), "NMPC solver initialization failed");
+    RCLCPP_ERROR(
+      get_logger(),
+      "NMPC solver initialization failed: v_max=%.2f omega_max=%.2f a_max=%.2f alpha_max=%.2f "
+      "must be > 0, d_safe=%.2f obstacle_weight=%.2f heading_weight=%.2f must be >= 0",
+      nmpc_params.v_max, nmpc_params.omega_max, nmpc_params.a_max, nmpc_params.alpha_max,
+      nmpc_params.d_safe, nmpc_params.obstacle_weight, nmpc_params.heading_weight);
+  } else {
+    RCLCPP_INFO(
+      get_logger(),
+      "NMPC limits: v_max=%.2f m/s, omega_max=%.2f rad/s, a_max=%.2f m/s^2 per axis, "
+      "alpha_max=%.2f rad/s^2, d_safe=%.2f m, obstacle_weight=%.1f, heading_weight=%.1f",
+      nmpc_params.v_max, nmpc_params.omega_max, nmpc_params.a_max, nmpc_params.alpha_max,
+      nmpc_params.d_safe, nmpc_params.obstacle_weight, nmpc_params.heading_weight);
+    if (nmpc_params.horizon_N != nmpc_solver_.horizon_steps() ||
+      std::abs(nmpc_params.dt - nmpc_solver_.step_time()) > 1e-9)
+    {
+      RCLCPP_WARN(
+        get_logger(),
+        "horizon_N/dt are fixed when the solver is generated (N=%d, dt=%.3f); "
+        "the parameter values (N=%d, dt=%.3f) are ignored",
+        nmpc_solver_.horizon_steps(), nmpc_solver_.step_time(),
+        nmpc_params.horizon_N, nmpc_params.dt);
+    }
   }
+#else
+  RCLCPP_WARN(
+    get_logger(),
+    "Built without Acados: NMPC disabled, cmd_vel stays zero while chasing. "
+    "Install deps/acados_install and rebuild.");
 #endif
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());
@@ -118,13 +154,15 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
 
   RCLCPP_INFO(
     get_logger(),
-    "NavControllerNode started (Phase 4: integrated) at %.1f Hz",
-    control_rate_hz_);
+    "NavControllerNode started at %.1f Hz (NMPC %s, cmd_vel: %s, odom: %s, lidar: %s)",
+    control_rate_hz_, nmpc_enabled_ ? "enabled" : "DISABLED", cmd_vel_topic_.c_str(),
+    odom_topic_.c_str(), lidar_topic_.c_str());
 }
 
 void NavControllerNode::on_bbox(const oni_msgs::msg::BBox::SharedPtr msg)
 {
   latest_bbox_ = msg;
+  last_bbox_time_ = now();
   has_bbox_ = true;
 }
 
@@ -137,6 +175,7 @@ void NavControllerNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg)
 void NavControllerNode::on_point_cloud(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
 {
   latest_lidar_ = msg;
+  last_lidar_time_ = now();
   has_lidar_ = true;
 }
 
@@ -192,14 +231,41 @@ void NavControllerNode::control_loop()
     initialize_state_from_odom(*latest_odom_);
   }
 
+  const auto age_ms = [&current_time](const rclcpp::Time & stamp) {
+      return (current_time - stamp).seconds() * 1000.0;
+    };
+
   std::vector<Eigen::Vector3d> lidar_points;
-  if (has_lidar_ && latest_lidar_) {
+  if (has_lidar_ && latest_lidar_ && age_ms(last_lidar_time_) <= lidar_timeout_ms_) {
     lidar_points = extract_lidar_points_base(*latest_lidar_);
+  } else if (has_lidar_) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 5000,
+      "No LiDAR data for over %.0f ms: obstacle avoidance and Phase B are off",
+      lidar_timeout_ms_);
   }
 
-  BBoxInput bbox;
-  if (has_bbox_ && latest_bbox_) {
-    bbox = bbox_from_msg(*latest_bbox_);
+  // The detector publishes every frame (lost=true when it sees nothing), so
+  // silence means it is down: neither chasing nor the search spin is safe.
+  const bool bbox_fresh =
+    has_bbox_ && latest_bbox_ && age_ms(last_bbox_time_) <= bbox_timeout_ms_;
+  const bool perception_down = !bbox_fresh;
+  if (perception_down &&
+    (system_state_ == oni_msgs::msg::SystemState::CHASE ||
+    system_state_ == oni_msgs::msg::SystemState::LOST))
+  {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 5000,
+      "No BBox on %s for over %.0f ms: stopping (is the detector running?)",
+      bbox_topic_.c_str(), bbox_timeout_ms_);
+  }
+
+  if (has_bbox_) {
+    BBoxInput bbox;
+    bbox.lost = true;
+    if (bbox_fresh) {
+      bbox = bbox_from_msg(*latest_bbox_);
+    }
     const CameraTransform camera_tf = lookup_camera_transform();
     target_localizer_.update(bbox, lidar_points, camera_tf, dt);
 
@@ -214,32 +280,57 @@ void NavControllerNode::control_loop()
     }
   }
 
-  Velocity3 desired{};
+  std::optional<Velocity3> desired;
   double debug_cost = 0.0;
 
 #if ONI_NAV_WITH_ACADOS
-  if (!target_localizer_.should_stop() &&
+  const bool run_nmpc =
+    !perception_down &&
+    !target_localizer_.should_stop() &&
     system_state_ == oni_msgs::msg::SystemState::CHASE &&
     target_localizer_.is_target_valid() &&
     state_estimator_.is_initialized() &&
-    nmpc_enabled_)
-  {
+    nmpc_enabled_;
+  if (!run_nmpc) {
+    nmpc_solver_.reset_warm_start();
+  } else {
+    // p_target and LiDAR obstacles are in base_link, so NMPC is solved in that
+    // frame: pose at the origin, body-frame velocities from the EKF.
+    const auto x_world = state_estimator_.get_state();
+    StateVector x_body = StateVector::Zero();
+    x_body(VX) = x_world(VX);
+    x_body(VY) = x_world(VY);
+    x_body(OMEGA) = x_world(OMEGA);
+
     nmpc_solver_.set_target(target_localizer_.get_target());
     nmpc_solver_.set_obstacles(lidar_points);
-    nmpc_solver_.set_initial_state(state_estimator_.get_state());
+    nmpc_solver_.set_initial_state(x_body);
     if (nmpc_solver_.solve()) {
       desired = nmpc_solver_.get_first_velocity();
       debug_cost = nmpc_solver_.last_cost();
+    } else {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 2000,
+        "NMPC solve failed (acados status %d): decelerating", nmpc_solver_.last_status());
     }
   }
 #else
   (void)lidar_points;
 #endif
 
+  // Fully lost while chasing: start the search spin without waiting for Node 4
+  // to switch to LOST.
+  uint8_t motion_state = system_state_;
+  if (target_localizer_.should_stop() &&
+    motion_state == oni_msgs::msg::SystemState::CHASE)
+  {
+    motion_state = oni_msgs::msg::SystemState::LOST;
+  }
+
   const auto cmd = motion_controller_.compute(
     desired,
-    system_state_,
-    target_localizer_.should_stop(),
+    motion_state,
+    perception_down,
     dt);
 
   publish_cmd_vel(cmd.vx, cmd.vy, cmd.omega);
@@ -377,9 +468,9 @@ CameraTransform NavControllerNode::lookup_camera_transform()
     camera_tf.base_to_camera.translation() = Eigen::Vector3d(origin.x(), origin.y(), origin.z());
     camera_tf.valid = true;
   } catch (const tf2::TransformException & ex) {
-    RCLCPP_DEBUG_THROTTLE(
-      get_logger(), *get_clock(), 2000,
-      "Camera TF lookup failed: %s", ex.what());
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 5000,
+      "Camera TF lookup failed (Phase B disabled): %s", ex.what());
   }
   return camera_tf;
 }
