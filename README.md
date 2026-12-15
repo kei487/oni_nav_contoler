@@ -129,8 +129,8 @@ NavControllerNode started at 20.0 Hz (NMPC enabled, cmd_vel: /cmd_vel, odom: /od
 | `odom_topic` | （空 = YAML の値） | オドメトリのトピックを上書き |
 | `use_sim_time` | `false` | シミュレーション時刻を使う |
 | `publish_camera_tf` | `true` | `base_link` → `camera_link` → `camera_optical_frame` を publish（`use_sim_time:=true` のときは出さない） |
-| `camera_xyz` | `0 0 0` | `base_link` → `camera_link` の並進 [m]（空白区切り） |
-| `camera_rpy` | `0 0 0` | `base_link` → `camera_link` の RPY [rad]（空白区切り） |
+| `camera_xyz` | `0 0 0.64` | `base_link` → `camera_link` の並進 [m]（空白区切り） |
+| `camera_rpy` | `0 0 0` | `base_link` → `camera_link` の RPY [rad]（空白区切り。水平・前方向き） |
 | `system_state` | （空） | `idle` / `chase` / `lost` / `stop` を指定すると `/system/state` を 10 Hz で publish する（Node 4 なしでの動作確認用） |
 | `respawn` | `false` | ノードが終了したら 2 s 後に再起動する |
 | `log_level` | `info` | ログレベル |
@@ -299,8 +299,8 @@ base_link → camera_link → camera_optical_frame
 ```
 
 - `camera_optical_frame` は `oni_person_tracker` の `image.frame_id` および本ノードの `camera_frame` 既定と一致します。
-- `camera_link` → `camera_optical_frame` は REP-103 の光学回転（roll/yaw = −π/2）です。
-- `base_link` → `camera_link` の既定は恒等変換です。取付が分かったら `camera_xyz` / `camera_rpy` で合わせてください。
+- `camera_link` → `camera_optical_frame` は REP-103 の光学回転（roll/yaw = −π/2）です。`camera_link` 自体は水平のままです。
+- `base_link` → `camera_link` の既定は並進 `(0, 0, 0.64)`・回転なしです。取付が分かったら `camera_xyz` / `camera_rpy` で合わせてください。
 
 LiDAR の TF は URDF（robot_state_publisher）か別の `static_transform_publisher` で配信してください。IMU は TF で変換せず、そのまま `base_link` の値として扱います。
 

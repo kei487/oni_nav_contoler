@@ -161,12 +161,13 @@ def generate_launch_description():
                         '(skipped when use_sim_time is true)',
         ),
         DeclareLaunchArgument(
-            'camera_xyz', default_value='0 0 0',
+            'camera_xyz', default_value='0 0 0.64',
             description='base_link -> camera_link translation [m] (space-separated x y z)',
         ),
         DeclareLaunchArgument(
             'camera_rpy', default_value='0 0 0',
-            description='base_link -> camera_link RPY [rad] (space-separated roll pitch yaw)',
+            description='base_link -> camera_link RPY [rad] (space-separated roll pitch yaw); '
+                        'keep 0 0 0 for level forward camera_link (optical tilt is on the child)',
         ),
         DeclareLaunchArgument(
             'system_state', default_value='',
