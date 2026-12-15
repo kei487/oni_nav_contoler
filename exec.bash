@@ -7,13 +7,13 @@ usage() {
   cat <<'EOF'
 Usage:
   ./exec.bash [key:=value ...]               Launch on the robot (nav_controller.launch.py)
-  ./exec.bash mock [MODE] [key:=value ...]   Mock sensors + mock Node 4, no hardware
+  ./exec.bash mock [MODE] [key:=value ...]   Mock sensors and /system/state, no hardware
                                              (MODE: chase|idle|lost|stop, default chase)
 
 Examples:
   ./exec.bash
   ./exec.bash override_params_file:=$HOME/robot_nav.yaml
-  ./exec.bash system_state:=chase            # bring-up without Node 4: the robot moves
+  ./exec.bash system_state:=chase            # hold CHASE and publish /system/state
   ./exec.bash mock lost
 
 Environment:
@@ -31,7 +31,7 @@ case "${1:-}" in
   chase|idle|lost|stop)
     echo "'$1' alone is ambiguous. Use one of:" >&2
     echo "  ./exec.bash mock $1             # mock sensors, no hardware" >&2
-    echo "  ./exec.bash system_state:=$1    # real robot without Node 4" >&2
+    echo "  ./exec.bash system_state:=$1    # hold that state on the real robot" >&2
     exit 1
     ;;
 esac

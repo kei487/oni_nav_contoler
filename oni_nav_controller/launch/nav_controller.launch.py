@@ -8,7 +8,7 @@ there carry over. Parameters are applied in order, later entries win:
   3. cmd_vel_topic / odom_topic / use_sim_time launch arguments
 
 On the real robot (use_sim_time:=false), publishes static TF
-base_link -> camera_link -> camera_optical_frame to match oni_person_tracker.
+for the tracker camera and the MID-360 (base_link -> lidar_link).
 """
 
 import math
@@ -16,7 +16,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -58,6 +58,25 @@ def _launch_setup(context, *args, **kwargs):
     for key in ('cmd_vel_topic', 'odom_topic'):
         if arg(key):
             overrides[key] = arg(key)
+
+    system_state = arg('system_state').lower()
+    external_state = arg('use_external_system_state').lower()
+    state_note = ''
+    if system_state:
+        allowed = set(SYSTEM_STATES) | {'auto'}
+        if system_state not in allowed:
+            raise RuntimeError(
+                f"system_state must be one of {sorted(allowed)} or '', got '{system_state}'")
+        # A pinned or auto mode is owned by this node, even if a YAML asked
+        # for an external publisher (bring-up on the robot).
+        overrides['system_state_mode'] = system_state
+        overrides['use_external_system_state'] = False
+        state_note = (
+            f'system_state_mode={system_state} (nav_controller_node publishes /system/state)')
+    elif external_state:
+        overrides['use_external_system_state'] = _is_true(external_state)
+        if _is_true(external_state):
+            state_note = '/system/state comes from an external publisher'
     parameters.append(overrides)
 
     # install/setup.bash already adds the Acados used at build time;
@@ -70,7 +89,10 @@ def _launch_setup(context, *args, **kwargs):
 
     actions = [
         LogInfo(msg=f"[oni_nav] params: {' -> '.join(parameters[:-1])}, overrides: {overrides}"),
-        Node(
+    ]
+    if state_note:
+        actions.append(LogInfo(msg=f'[oni_nav] {state_note}'))
+    actions.append(Node(
             package='oni_nav_controller',
             executable='nav_controller_node',
             name='nav_controller_node',
@@ -80,8 +102,7 @@ def _launch_setup(context, *args, **kwargs):
             respawn=_is_true(arg('respawn')),
             respawn_delay=2.0,
             additional_env=additional_env,
-        ),
-    ]
+        ))
 
     # Real robot only: Gazebo robot_state_publisher already owns camera_link.
     if _is_true(arg('publish_camera_tf')) and not use_sim_time:
@@ -113,21 +134,17 @@ def _launch_setup(context, *args, **kwargs):
             ],
         ))
 
-    system_state = arg('system_state').lower()
-    if system_state:
-        if system_state not in SYSTEM_STATES:
-            raise RuntimeError(
-                f"system_state must be one of {sorted(SYSTEM_STATES)} or '', got '{system_state}'")
-        actions.append(LogInfo(
-            msg=f'[oni_nav] publishing /system/state = {system_state.upper()} at 10 Hz '
-                '(bring-up without Node 4)'))
-        actions.append(ExecuteProcess(
-            cmd=['ros2', 'topic', 'pub', '-r', '10', '-p', '0',
-                 '-n', 'oni_nav_system_state_pub',
-                 '/system/state', 'oni_msgs/msg/SystemState',
-                 f'{{state: {SYSTEM_STATES[system_state]}}}'],
-            name='system_state_pub',
-            output='log',
+    if _is_true(arg('publish_lidar_tf')) and not use_sim_time:
+        actions.append(Node(
+            package='tf2_ros',
+            executable='static_transform_publisher',
+            name='lidar_link_tf',
+            arguments=[
+                '--x', '0.3', '--y', '0', '--z', '0.2',
+                '--roll', '0', '--pitch', '0', '--yaw', '0',
+                '--frame-id', 'base_link',
+                '--child-frame-id', 'lidar_link',
+            ],
         ))
 
     return actions
@@ -156,6 +173,10 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument(
+            'publish_lidar_tf', default_value='true',
+            description='Publish base_link -> lidar_link on the real robot only',
+        ),
+        DeclareLaunchArgument(
             'publish_camera_tf', default_value='true',
             description='Publish base_link -> camera_link -> camera_optical_frame '
                         '(skipped when use_sim_time is true)',
@@ -171,8 +192,16 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'system_state', default_value='',
-            description='idle | chase | lost | stop: publish /system/state at 10 Hz for '
-                        'bring-up without Node 4. Empty: Node 4 publishes it',
+            description='auto | idle | chase | lost | stop. Empty uses the YAML '
+                        'system_state_mode (default auto: this node publishes '
+                        '/system/state). A non-empty value forces that mode and '
+                        'turns off use_external_system_state',
+        ),
+        DeclareLaunchArgument(
+            'use_external_system_state', default_value='',
+            description='true: subscribe to /system/state and do not publish it '
+                        '(simulator and mock). Empty: use the YAML value. '
+                        'Ignored when system_state is set',
         ),
         DeclareLaunchArgument(
             'respawn', default_value='false',

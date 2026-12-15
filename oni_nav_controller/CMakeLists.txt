@@ -38,6 +38,7 @@ set(ONI_NAV_CORE_SOURCES
   src/target_localizer.cpp
   src/obstacle_model.cpp
   src/motion_controller.cpp
+  src/system_state_machine.cpp
 )
 
 if(ONI_NAV_WITH_ACADOS)
@@ -137,6 +138,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_motion_controller test/test_motion_controller.cpp)
   target_link_libraries(test_motion_controller oni_nav_core)
+
+  ament_add_gtest(test_system_state_machine test/test_system_state_machine.cpp)
+  target_link_libraries(test_system_state_machine oni_nav_core)
 
   if(ONI_NAV_WITH_ACADOS)
     ament_add_gtest(test_nmpc_solver test/test_nmpc_solver.cpp

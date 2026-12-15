@@ -13,6 +13,7 @@
 #include "oni_msgs/msg/system_state.hpp"
 #include "oni_nav_controller/motion_controller.hpp"
 #include "oni_nav_controller/state_estimator.hpp"
+#include "oni_nav_controller/system_state_machine.hpp"
 #include "oni_nav_controller/target_localizer.hpp"
 #include "oni_nav_controller/types.hpp"
 #if ONI_NAV_WITH_ACADOS
@@ -42,7 +43,9 @@ private:
   void control_loop();
   void publish_cmd_vel(double vx, double vy, double omega);
   void publish_debug(double cost = 0.0);
+  void publish_system_state();
   void publish_target_lost(bool lost);
+  void update_system_state(bool bbox_fresh);
   void publish_hand(bool active);
   void update_hand_signal(const Target2D & target, bool chasing, double dt);
   void initialize_state_from_odom(const nav_msgs::msg::Odometry & odom);
@@ -83,6 +86,7 @@ private:
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr target_lost_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr hand_pub_;
   rclcpp::Publisher<oni_msgs::msg::NavDebug>::SharedPtr debug_pub_;
+  rclcpp::Publisher<oni_msgs::msg::SystemState>::SharedPtr system_state_pub_;
   bool hand_armed_{true};
   double hand_true_remaining_s_{0.0};
 
@@ -97,7 +101,10 @@ private:
   bool has_imu_{false};
   bool has_lidar_{false};
   bool has_odom_{false};
+  bool use_external_system_state_{false};
+  bool system_state_pinned_{false};
   uint8_t system_state_{oni_msgs::msg::SystemState::IDLE};
+  SystemStateMachine system_state_machine_;
 
   oni_msgs::msg::BBox::SharedPtr latest_bbox_;
   sensor_msgs::msg::Imu::SharedPtr latest_imu_;

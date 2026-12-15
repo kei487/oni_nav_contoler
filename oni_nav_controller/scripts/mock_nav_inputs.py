@@ -32,7 +32,7 @@ class MockNavInputs(Node):
 
         bbox = BBox()
         bbox.stamp = stamp
-        bbox.u = 320.0
+        bbox.u = 640.0
         bbox.h = 80.0
         bbox.area_ratio = 0.15
         bbox.lost = self.mode == 'lost'

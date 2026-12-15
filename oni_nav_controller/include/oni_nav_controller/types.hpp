@@ -73,8 +73,8 @@ struct TargetLocalizerParams
   double h_thresh{120.0};
   double h_hysteresis{15.0};
   double K_calib{200.0};
-  double image_width{640.0};
-  double image_height{480.0};
+  double image_width{1280.0};
+  double image_height{720.0};
   double camera_h_fov{1.0471975511965976};
   double camera_v_fov{0.7853981633974483};
   int lidar_stable_frames{3};

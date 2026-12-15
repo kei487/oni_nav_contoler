@@ -1,7 +1,8 @@
-"""nav_controller.launch.py with mock sensors and a mock Node 4 (no hardware).
+"""nav_controller.launch.py with mock sensors (no hardware).
 
 Do not run this on the robot: mock_nav_inputs publishes fake /odom, /livox/imu,
-/perception/bbox and /system/state.
+/perception/bbox and /system/state. The controller subscribes to that state
+instead of publishing its own.
 """
 
 import os
@@ -20,11 +21,12 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
             'mode', default_value='chase',
-            description='Mock Node 4 state: idle | chase | lost | stop',
+            description='Mock /system/state: idle | chase | lost | stop',
         ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 os.path.join(pkg_share, 'launch', 'nav_controller.launch.py')),
+            launch_arguments={'use_external_system_state': 'true'}.items(),
         ),
         Node(
             package='oni_nav_controller',

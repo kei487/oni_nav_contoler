@@ -16,9 +16,10 @@
 | NMPC (Acados) | `base_link` 座標系でターゲットへ追従（SQP-RTI、N = 20、dt = 0.05 s） |
 | フェイルセーフ | BBox が `target_lost_timeout_ms` 以上途切れたらロストと判定し、`/nav/target_lost` で通知 |
 | 近接ハンド | 追跡中に距離が `hand_distance_m`（1 m）以下になった立ち上がりで `/hand=true`、`hand_pulse_ms`（500 ms）後に `false` |
-| モーション制御 | Node 4 の状態に応じて、追従・探索旋回・減速停止を切り替え |
+| モーション制御 | `/system/state` に応じて、追従・探索旋回・減速停止を切り替え |
+| システム状態 | 本番ではこのノードが `/system/state` を publish する。人物トラッカの BBox から `IDLE` / `CHASE` / `LOST` / `STOP` を決める |
 
-Node 4（`/system/state`）の状態ごとの挙動:
+`/system/state` の状態ごとの挙動:
 
 | `SystemState` | 挙動 | `/nav/debug` の `nav_status` |
 |---------------|------|------------------------------|
@@ -26,6 +27,16 @@ Node 4（`/system/state`）の状態ごとの挙動:
 | `CHASE` | NMPC の出力で追従。ロスト中は自動で `LOST` と同じ探索旋回に切り替え、再捕捉したら追従に戻る | `CHASE` (1) / `REACQUIRE` (3) |
 | `LOST` | 並進を `decel_rate` で減速しながら、その場で `reacquire_spin_rate` [rad/s] で左回りに旋回 | `REACQUIRE` (3) |
 | `STOP` | `decel_rate` で減速して停止 | `STOPPED` (4) |
+
+既定の `system_state_mode: auto` では、外部の状態ノードは不要です。
+
+| 条件 | publish する状態 |
+|------|------------------|
+| 追跡前（BBox が `lost: true` かつ `h <= 0`、または未受信） | `IDLE` |
+| `lost: false` かつ `h > 0`（人物トラッカが追跡中） | `CHASE` |
+| 追跡中に `target_lost_timeout_ms` 以上見失った | `LOST`（再捕捉で `CHASE`） |
+| 追跡を手放して BBox の高さが 0 に戻った | `IDLE` |
+| `CHASE` または `LOST` のまま BBox が `bbox_timeout_ms` 以上途切れた | `STOP`（BBox が戻れば上の表で再開） |
 
 `CHASE` でも、次の場合は `cmd_vel` が 0 になります。
 
@@ -128,10 +139,12 @@ NavControllerNode started at 20.0 Hz (NMPC enabled, cmd_vel: /cmd_vel, odom: /od
 | `cmd_vel_topic` | （空 = YAML の値） | 出力トピックを上書き |
 | `odom_topic` | （空 = YAML の値） | オドメトリのトピックを上書き |
 | `use_sim_time` | `false` | シミュレーション時刻を使う |
+| `publish_lidar_tf` | `true` | 実機で `base_link` → `lidar_link` を配信。URDF 等で配信済みなら `false` |
 | `publish_camera_tf` | `true` | `base_link` → `camera_link` → `camera_optical_frame` を publish（`use_sim_time:=true` のときは出さない） |
 | `camera_xyz` | `0 0 0.64` | `base_link` → `camera_link` の並進 [m]（空白区切り） |
 | `camera_rpy` | `0 0 0` | `base_link` → `camera_link` の RPY [rad]（空白区切り。水平・前方向き） |
-| `system_state` | （空） | `idle` / `chase` / `lost` / `stop` を指定すると `/system/state` を 10 Hz で publish する（Node 4 なしでの動作確認用） |
+| `system_state` | （空） | `auto` / `idle` / `chase` / `lost` / `stop`。空なら YAML の `system_state_mode`（既定 `auto`）。指定するとそのモードをこのノードが publish し、外部購読は使わない |
+| `use_external_system_state` | （空） | `true` で `/system/state` を購読し、自分では publish しない（シミュレータとモック）。空なら YAML。`system_state` を指定したときは無視 |
 | `respawn` | `false` | ノードが終了したら 2 s 後に再起動する |
 | `log_level` | `info` | ログレベル |
 
@@ -139,19 +152,23 @@ NavControllerNode started at 20.0 Hz (NMPC enabled, cmd_vel: /cmd_vel, odom: /od
 
 1. センサが届いているか確認します。
    ```bash
-   ros2 topic hz /livox/lidar /livox/imu /odom /perception/bbox
+   ros2 topic hz /livox/lidar  # /livox/imu、/odom、/perception/bbox も個別に確認
+   ros2 topic echo /livox/lidar --field header --once  # frame_id が lidar_link か確認
    ```
-2. TF を確認します（[TF](#tf) を参照）。
+2. ナビを停止状態で起動し、別端末で [TF](#tf) を一つずつ確認します。
+   ```bash
+   ros2 launch oni_nav_controller nav_controller.launch.py system_state:=idle
+   ```
    ```bash
    ros2 run tf2_ros tf2_echo base_link camera_link
    ros2 run tf2_ros tf2_echo base_link camera_optical_frame
-   ros2 run tf2_ros tf2_echo base_link livox_frame
+   ros2 run tf2_ros tf2_echo base_link lidar_link
    ```
-3. `system_state:=idle` で起動します。この状態では出力が常に 0 なので、推定値だけを確認できます。ターゲットを前方や左右に置き、`ros2 topic echo /nav/debug` の `p_target` が実際の位置と合っているかを見てください。`p_target` は `base_link` 座標 [m] で、x が前方、**y が左を正**とします。距離がずれる場合は `K_calib` を校正します。
-4. 車輪を浮かせるなどしたうえで `system_state:=chase` で起動し、`cmd_vel` の向きがターゲットの方向と合うことを確認します。
-5. 周囲の安全を確保して実走します。
+3. [実機カメラの校正](#実機カメラの校正)を行います。`idle` は出力が常に 0 なので、推定値だけを確認できます。ターゲットを前方や左右に置き、`ros2 topic echo /nav/debug` の `p_target` が実際の位置と合っているかを見てください。`p_target` は `base_link` 座標 [m] で、x が前方、**y が左を正**とします。距離がずれる場合は `K_calib` を校正します。
+4. 校正後は停止状態のナビを終了して起動し直します。引数なしの `auto` では、人物トラッカが対象を追跡する（`/perception/bbox` の `lost: false`）まで `IDLE` のまま動きません。登録されたら `CHASE` になり追従します。車輪を浮かせて向きを見るときは `system_state:=chase` で状態を固定できます。
+5. 周囲の安全を確保して実走します。見失うと `LOST` でその場旋回し、再捕捉で追従に戻ります。
 
-`system_state:=chase` で起動すると、Node 4 がなくても**ロボットが走り出します**。すぐに止められる状態で実行してください。
+`system_state:=chase` は、対象が写っていなくてもロスト判定のあと探索旋回に入ります。すぐに止められる状態で実行してください。引数なしの `auto` は、一度追跡してから見失うまで旋回しません。
 
 ### モック（ハードウェアなし）
 
@@ -193,29 +210,49 @@ config/nav_controller.yaml（共通。シミュで調整済み）
 
 ### 実機用の上書き YAML の例
 
-640×480・VFOV 45° のカメラで、身長 1.7 m の人を追う場合の例です。値はロボットに合わせて変えてください。
+1280×720 で焦点距離が水平・垂直とも 900 px、実測した `K_calib` が 1500 の場合の**計算例**です。以下の数値は実機の測定結果に置き換えてください。
 
 ```yaml
 # ~/robot_nav.yaml
 nav_controller_node:
   ros__parameters:
-    cmd_vel_topic: "/omnidirectional_controller/cmd_vel_unstamped"
-    odom_topic: "/omnidirectional_controller/odom"
-    camera_frame: "camera_color_optical_frame"
-    image_width: 640.0
-    image_height: 480.0
-    camera_h_fov: 1.0471975511965976   # 60 deg
-    camera_v_fov: 0.7853981633974483   # 45 deg
-    K_calib: 985.0                     # fy (579) x 1.7 m
-    h_thresh: 330.0                    # フェーズ B へ切り替える距離は約 3 m（985 / 3）
-    h_hysteresis: 30.0
+    camera_h_fov: 1.2363
+    camera_v_fov: 0.7610
+    K_calib: 1500.0
+    h_thresh: 480.0
+    h_hysteresis: 20.0
 ```
+
+### 実機カメラの校正
+
+`system_state:=idle` で車体を静止させ、トラッカに対象を登録します。各コマンドは別端末で実行します。
+
+```bash
+ros2 topic echo /image_raw --once --no-arr
+ros2 topic echo /perception/bbox
+ros2 topic echo /nav/debug
+```
+
+1. **画像サイズ** — 実際の `/image_raw` が幅 1280、高さ 720 か確認します。違う場合は tracker の `video.width`・`video.height` とナビの `image_width`・`image_height` を実画像にそろえます。検出モデルの入力サイズは使いません。
+2. **取り付け位置と角度** — `base_link` 原点からレンズ中心までを前・左・上が正の順で測り、`camera_xyz` [m] に指定します。水平前向きを基準に取り付け角を `camera_rpy` [rad] に指定します。光学座標への回転は launch が加えます。フェーズ A はカメラ TF を使わず画像中央を車体正面とみなすため、まず正面の人が `u ≈ 640` になるよう取り付けを合わせます。
+3. **画角** — 同じ解像度・ズームでチェッカーボードを正面・斜め・画面端などで撮影し、OpenCV の `calibrateCamera` で焦点距離 `fx, fy` [px] を求めます。`camera_h_fov = 2 atan(640 / fx)`、`camera_v_fov = 2 atan(360 / fy)` をラジアンで設定します。主点は画像中央と仮定しています。
+4. **距離係数** — 全身が入る複数の距離（例 3、4、5 m）で正面に立ち、`base_link` から足元までの水平距離 `d` [m] を測ります。`lost: false` のフレームで `h` [px] を数秒ずつ記録し、各距離の `d × hの中央値` を求め、その中央値を `K_calib` にします。例として 3 m で 500 px なら 1500 です。既定の 200 は未校正です。
+5. **LiDAR への切り替え** — 点群が安定する距離での BBox 高さを進入値とし、静止時の高さの揺れを見て `h_hysteresis` を決めます。`h_thresh = 進入値 − h_hysteresis` です。例では 500 px 以上でクラスタが安定すると B に入り、460 px 未満またはクラスタ消失で A に戻ります。
+6. **検証** — 校正値を保存し、下記のように再起動します。取り付け値も実測値に置き換えます。測定に使わなかった位置で `/nav/debug` の `phase`（0 は A、1 は B）と `p_target` を見ます。正面で y ≈ 0、左で y > 0、右で y < 0 になること、前後に移動して A と B の切り替えで推定距離が急変しないことを確認します。
+
+```bash
+ros2 launch oni_nav_controller nav_controller.launch.py system_state:=idle \
+  override_params_file:=$HOME/robot_nav.yaml \
+  camera_xyz:="0 0 0.64" camera_rpy:="0 0 0"
+```
+
+走行時も上書き YAML と取り付け値は同じものを指定し、`system_state:=idle` を外します。引数なしで使う場合は校正値を共通 YAML に、取り付け値を launch の既定値に反映します。
 
 ### 実機に合わせて決める値
 
 | パラメータ | 決め方 |
 |-----------|--------|
-| `cmd_vel_topic` / `odom_topic` | 足回りのコントローラに合わせます。ros2_control の `omnidirectional_controller` なら上の例のとおりです。`cmd_vel` は `geometry_msgs/Twist` で、x 前方・y 左・反時計回りを正とします |
+| `cmd_vel_topic` / `odom_topic` | 足回りのコントローラに合わせます。`cmd_vel` は `geometry_msgs/Twist` で、x 前方・y 左・反時計回りを正とします |
 | `lidar_topic` / `imu_topic` | livox_ros_driver2 の出力に合わせます。点群は PointCloud2 で出力する設定（`xfer_format: 0` または `2`）にしてください |
 | `base_frame` / `camera_frame` | TF 上のフレーム名 |
 | `image_width` / `image_height` / `camera_h_fov` / `camera_v_fov` | BBox を検出している画像の解像度と画角 [rad] |
@@ -223,7 +260,6 @@ nav_controller_node:
 | `h_thresh` / `h_hysteresis` | フェーズ B に切り替えたい距離 d_B から `h_thresh ≈ K_calib / d_B` とします。`h ≥ h_thresh + h_hysteresis` かつ LiDAR クラスタが `lidar_stable_frames` 回続けて得られたらフェーズ B へ、`h < h_thresh − h_hysteresis` またはクラスタが得られなくなったらフェーズ A に戻ります |
 | `dbscan_eps` / `dbscan_min_pts` / `leg_cluster_*` | フェーズ B で人（脚）として採用するクラスタの条件 |
 
-- 既定値の `K_calib: 200` は、既定のカメラ設定（640×480・VFOV 45°）と身長 1.7 m から計算した値（約 985）と大きく異なります。実機のカメラと検出器で必ず校正してください。
 - ターゲットが画像の上下にはみ出す距離では BBox の高さが頭打ちになり、距離を実際より遠く見積もります。
 
 ### NMPC の上限・重み・障害物
@@ -275,7 +311,7 @@ cd ~/oni_ws && colcon build --symlink-install --packages-select oni_nav_controll
 | 入力 | `imu_topic` | `/livox/imu` | `sensor_msgs/Imu` | SensorData |
 | 入力 | `lidar_topic` | `/livox/lidar` | `sensor_msgs/PointCloud2` | SensorData |
 | 入力 | `odom_topic` | `/odom` | `nav_msgs/Odometry` | SensorData |
-| 入力 | `system_state_topic` | `/system/state` | `oni_msgs/SystemState` | RELIABLE, depth 10 |
+| 出力（既定） | `system_state_topic` | `/system/state` | `oni_msgs/SystemState` | RELIABLE, depth 10。`use_external_system_state: true` のときは入力 |
 | 出力 | `cmd_vel_topic` | `/cmd_vel` | `geometry_msgs/Twist` | RELIABLE, depth 10 |
 | 出力 | `target_lost_topic` | `/nav/target_lost` | `std_msgs/Bool` | RELIABLE, depth 10 |
 | 出力 | `hand_topic` | `/hand` | `std_msgs/Bool` | RELIABLE, depth 10 |
@@ -290,19 +326,20 @@ cd ~/oni_ws && colcon build --symlink-install --packages-select oni_nav_controll
 | TF | 用途 | 無い場合 |
 |----|------|----------|
 | `base_frame` → `camera_frame` | フェーズ B の視錐台の計算 | フェーズ B を使わない（`Camera TF lookup failed` の WARN） |
-| `base_frame` → 点群の `frame_id`（livox_ros_driver2 の既定は `livox_frame`） | 点群を `base_link` に変換 | 点群を使わない。フェーズ B も障害物も無効（`LiDAR TF lookup failed` の WARN） |
+| `base_frame` → 点群の `frame_id`（本機は `lidar_link`） | 点群を `base_link` に変換 | 点群を使わない。フェーズ B も障害物も無効（`LiDAR TF lookup failed` の WARN） |
 
 実機では `nav_controller.launch.py` が次の static TF を出します（`use_sim_time:=true` のシミュでは出しません。Gazebo の URDF と衝突しないため）。
 
 ```
 base_link → camera_link → camera_optical_frame
+base_link → lidar_link
 ```
 
 - `camera_optical_frame` は `oni_person_tracker` の `image.frame_id` および本ノードの `camera_frame` 既定と一致します。
 - `camera_link` → `camera_optical_frame` は REP-103 の光学回転（roll/yaw = −π/2）です。`camera_link` 自体は水平のままです。
 - `base_link` → `camera_link` の既定は並進 `(0, 0, 0.64)`・回転なしです。取付が分かったら `camera_xyz` / `camera_rpy` で合わせてください。
 
-LiDAR の TF は URDF（robot_state_publisher）か別の `static_transform_publisher` で配信してください。IMU は TF で変換せず、そのまま `base_link` の値として扱います。
+`base_link` → `lidar_link` は並進 (0.3, 0, 0.2) m、回転なしです。MID-360 の点群の `frame_id` を `lidar_link` に合わせてください。IMU は TF で変換せず、そのまま `base_link` の値として扱います。
 
 ## 動作確認とトラブルシュート
 
@@ -315,7 +352,7 @@ ros2 param get /nav_controller_node reacquire_spin_rate
 
 | 症状 | 確認すること |
 |------|-------------|
-| ロボットが動かない | `/system/state` が `CHASE` か（既定は `IDLE`）。オドメトリが届いているか。起動ログが `NMPC enabled` か。`cmd_vel` のトピック名が足回りと一致しているか。BBox が `lost: false` で届いているか |
+| ロボットが動かない | `/system/state` が `CHASE` か。`auto` では BBox が `lost: false` かつ `h > 0` になるまで `IDLE`。オドメトリが届いているか。起動ログが `NMPC enabled` か。`cmd_vel` のトピック名が足回りと一致しているか |
 | 起動直後に `error while loading shared libraries` で落ちる | `install/setup.bash` を source したか。`deps/acados_install` が存在するか（別の場所なら `ACADOS_INSTALL_DIR` を設定） |
 | ターゲットと左右逆に動く | カメラ画像が左右反転していないか。`p_target` の y が、ターゲットが左にいるとき正になっているか |
 | 距離がずれる | `K_calib` の校正（[実機に合わせて決める値](#実機に合わせて決める値)） |

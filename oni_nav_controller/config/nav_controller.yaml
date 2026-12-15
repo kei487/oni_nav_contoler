@@ -15,6 +15,14 @@ nav_controller_node:
     lidar_topic: "/livox/lidar"
     odom_topic: "/odom"
     system_state_topic: "/system/state"
+    # auto: this node publishes /system/state.
+    #   IDLE until the tracker sends a non-lost BBox, CHASE while that target is
+    #   visible, LOST after target_lost_timeout_ms, IDLE again if the tracker
+    #   clears the box (h <= 0), STOP if BBox messages stop during CHASE or LOST.
+    # idle | chase | lost | stop: hold that state and publish it (bring-up).
+    # use_external_system_state: subscribe instead (simulator and mock Node 4).
+    system_state_mode: "auto"
+    use_external_system_state: false
     cmd_vel_topic: "/cmd_vel"
     target_lost_topic: "/nav/target_lost"
     debug_topic: "/nav/debug"
@@ -25,8 +33,8 @@ nav_controller_node:
     camera_frame: "camera_optical_frame"
 
     # Camera used by the BBox detector
-    image_width: 640.0
-    image_height: 480.0
+    image_width: 1280.0
+    image_height: 720.0
     camera_h_fov: 1.0471975511965976
     camera_v_fov: 0.7853981633974483
 

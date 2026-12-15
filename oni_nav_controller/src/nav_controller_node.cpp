@@ -5,6 +5,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <string>
 
 #include "sensor_msgs/point_cloud2_iterator.hpp"
 #include "tf2/LinearMath/Quaternion.h"
@@ -18,6 +19,40 @@ using namespace std::chrono_literals;
 namespace oni_nav_controller
 {
 
+namespace
+{
+
+struct ParsedSystemStateMode
+{
+  bool pinned{false};
+  bool valid{true};
+  uint8_t state{oni_msgs::msg::SystemState::IDLE};
+};
+
+ParsedSystemStateMode parse_system_state_mode(const std::string & mode)
+{
+  ParsedSystemStateMode parsed;
+  if (mode.empty() || mode == "auto") {
+    return parsed;
+  }
+
+  parsed.pinned = true;
+  if (mode == "idle") {
+    parsed.state = oni_msgs::msg::SystemState::IDLE;
+  } else if (mode == "chase") {
+    parsed.state = oni_msgs::msg::SystemState::CHASE;
+  } else if (mode == "lost") {
+    parsed.state = oni_msgs::msg::SystemState::LOST;
+  } else if (mode == "stop") {
+    parsed.state = oni_msgs::msg::SystemState::STOP;
+  } else {
+    parsed.valid = false;
+  }
+  return parsed;
+}
+
+}  // namespace
+
 NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
 : Node("nav_controller_node", options)
 {
@@ -27,6 +62,22 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   lidar_topic_ = declare_parameter<std::string>("lidar_topic", "/livox/lidar");
   odom_topic_ = declare_parameter<std::string>("odom_topic", "/odom");
   system_state_topic_ = declare_parameter<std::string>("system_state_topic", "/system/state");
+  use_external_system_state_ = declare_parameter<bool>("use_external_system_state", false);
+  const auto system_state_mode = declare_parameter<std::string>("system_state_mode", "auto");
+  if (!use_external_system_state_) {
+    const auto parsed = parse_system_state_mode(system_state_mode);
+    if (!parsed.valid) {
+      RCLCPP_ERROR(
+        get_logger(),
+        "Unknown system_state_mode '%s' (expected auto|idle|chase|lost|stop); holding IDLE",
+        system_state_mode.c_str());
+      system_state_pinned_ = true;
+      system_state_ = oni_msgs::msg::SystemState::IDLE;
+    } else if (parsed.pinned) {
+      system_state_pinned_ = true;
+      system_state_ = parsed.state;
+    }
+  }
   cmd_vel_topic_ = declare_parameter<std::string>("cmd_vel_topic", "/cmd_vel");
   target_lost_topic_ = declare_parameter<std::string>("target_lost_topic", "/nav/target_lost");
   debug_topic_ = declare_parameter<std::string>("debug_topic", "/nav/debug");
@@ -47,8 +98,8 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   target_params.h_thresh = declare_parameter<double>("h_thresh", 120.0);
   target_params.h_hysteresis = declare_parameter<double>("h_hysteresis", 15.0);
   target_params.K_calib = declare_parameter<double>("K_calib", 200.0);
-  target_params.image_width = declare_parameter<double>("image_width", 640.0);
-  target_params.image_height = declare_parameter<double>("image_height", 480.0);
+  target_params.image_width = declare_parameter<double>("image_width", target_params.image_width);
+  target_params.image_height = declare_parameter<double>("image_height", target_params.image_height);
   target_params.camera_h_fov = declare_parameter<double>("camera_h_fov", 1.0471975511965976);
   target_params.camera_v_fov = declare_parameter<double>("camera_v_fov", 0.7853981633974483);
   target_params.lidar_stable_frames = declare_parameter<int>("lidar_stable_frames", 3);
@@ -143,9 +194,15 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
     odom_topic_, rclcpp::SensorDataQoS(),
     std::bind(&NavControllerNode::on_odom, this, std::placeholders::_1));
 
-  system_state_sub_ = create_subscription<oni_msgs::msg::SystemState>(
-    system_state_topic_, rclcpp::QoS(10),
-    std::bind(&NavControllerNode::on_system_state, this, std::placeholders::_1));
+  if (use_external_system_state_) {
+    system_state_sub_ = create_subscription<oni_msgs::msg::SystemState>(
+      system_state_topic_, rclcpp::QoS(10),
+      std::bind(&NavControllerNode::on_system_state, this, std::placeholders::_1));
+  } else {
+    system_state_pub_ = create_publisher<oni_msgs::msg::SystemState>(
+      system_state_topic_, rclcpp::QoS(10));
+    publish_system_state();
+  }
 
   cmd_vel_pub_ = create_publisher<geometry_msgs::msg::Twist>(cmd_vel_topic_, 10);
   target_lost_pub_ = create_publisher<std_msgs::msg::Bool>(target_lost_topic_, 10);
@@ -160,11 +217,22 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
 
   last_control_time_ = now();
 
+  std::string state_source;
+  if (use_external_system_state_) {
+    state_source = "external subscription on " + system_state_topic_;
+  } else if (system_state_pinned_) {
+    state_source = std::string("pinned ") + SystemStateMachine::name(system_state_) +
+      ", publishing " + system_state_topic_;
+  } else {
+    state_source = "auto, publishing " + system_state_topic_;
+  }
+
   RCLCPP_INFO(
     get_logger(),
-    "NavControllerNode started at %.1f Hz (NMPC %s, cmd_vel: %s, odom: %s, lidar: %s)",
+    "NavControllerNode started at %.1f Hz (NMPC %s, cmd_vel: %s, odom: %s, lidar: %s, "
+    "system_state: %s)",
     control_rate_hz_, nmpc_enabled_ ? "enabled" : "DISABLED", cmd_vel_topic_.c_str(),
-    odom_topic_.c_str(), lidar_topic_.c_str());
+    odom_topic_.c_str(), lidar_topic_.c_str(), state_source.c_str());
 }
 
 void NavControllerNode::on_bbox(const oni_msgs::msg::BBox::SharedPtr msg)
@@ -258,15 +326,6 @@ void NavControllerNode::control_loop()
   const bool bbox_fresh =
     has_bbox_ && latest_bbox_ && age_ms(last_bbox_time_) <= bbox_timeout_ms_;
   const bool perception_down = !bbox_fresh;
-  if (perception_down &&
-    (system_state_ == oni_msgs::msg::SystemState::CHASE ||
-    system_state_ == oni_msgs::msg::SystemState::LOST))
-  {
-    RCLCPP_WARN_THROTTLE(
-      get_logger(), *get_clock(), 5000,
-      "No BBox on %s for over %.0f ms: stopping (is the detector running?)",
-      bbox_topic_.c_str(), bbox_timeout_ms_);
-  }
 
   if (has_bbox_) {
     BBoxInput bbox;
@@ -286,6 +345,14 @@ void NavControllerNode::control_loop()
       target_lost_latched_ = false;
       RCLCPP_INFO(get_logger(), "Target reacquired: clearing /nav/target_lost");
     }
+  }
+
+  update_system_state(bbox_fresh);
+  if (perception_down && system_state_ != oni_msgs::msg::SystemState::IDLE) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 5000,
+      "No BBox on %s for over %.0f ms: stopping (is the detector running?)",
+      bbox_topic_.c_str(), bbox_timeout_ms_);
   }
 
   std::optional<Velocity3> desired;
@@ -326,8 +393,8 @@ void NavControllerNode::control_loop()
   (void)lidar_points;
 #endif
 
-  // Fully lost while chasing: start the search spin without waiting for Node 4
-  // to switch to LOST.
+  // Fully lost while CHASE is held from outside (pinned or external): start the
+  // search spin in this cycle. Auto mode already switches /system/state to LOST.
   uint8_t motion_state = system_state_;
   if (target_localizer_.should_stop() &&
     motion_state == oni_msgs::msg::SystemState::CHASE)
@@ -354,7 +421,8 @@ void NavControllerNode::control_loop()
     const auto target = target_localizer_.get_target();
     RCLCPP_DEBUG(
       get_logger(),
-      "phase=%d target_valid=%d p=(%.2f, %.2f) ekf_vel=(%.2f, %.2f, %.2f)",
+      "state=%s phase=%d target_valid=%d p=(%.2f, %.2f) ekf_vel=(%.2f, %.2f, %.2f)",
+      SystemStateMachine::name(system_state_),
       static_cast<int>(target_localizer_.get_phase()),
       target_localizer_.is_target_valid(),
       target.x, target.y,
@@ -534,6 +602,45 @@ void NavControllerNode::update_hand_signal(
   {
     hand_armed_ = true;
   }
+}
+
+void NavControllerNode::update_system_state(bool bbox_fresh)
+{
+  if (use_external_system_state_) {
+    return;
+  }
+
+  if (!system_state_pinned_) {
+    SystemStateMachine::Input input;
+    input.bbox_fresh = bbox_fresh;
+    if (bbox_fresh && latest_bbox_) {
+      input.tracking = !latest_bbox_->lost && latest_bbox_->h > 0.0;
+      input.tracker_idle = latest_bbox_->h <= 0.0;
+    }
+    input.fully_lost = has_bbox_ && target_localizer_.should_stop();
+
+    const uint8_t next = system_state_machine_.update(input);
+    if (next != system_state_) {
+      RCLCPP_INFO(
+        get_logger(), "System state %s -> %s",
+        SystemStateMachine::name(system_state_), SystemStateMachine::name(next));
+      system_state_ = next;
+    }
+  }
+
+  publish_system_state();
+}
+
+void NavControllerNode::publish_system_state()
+{
+  if (!system_state_pub_) {
+    return;
+  }
+
+  oni_msgs::msg::SystemState msg;
+  msg.stamp = now();
+  msg.state = system_state_;
+  system_state_pub_->publish(msg);
 }
 
 void NavControllerNode::publish_target_lost(bool lost)

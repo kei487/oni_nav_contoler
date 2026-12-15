@@ -2,7 +2,7 @@
 
 | 項目 | 内容 |
 |------|------|
-| ドキュメント版 | 1.1 |
+| ドキュメント版 | 1.4 |
 | 対象ノード | Node 2: Navigation & Control Node |
 | ROS ディストリビューション | Humble |
 | 制御周期 | 20 Hz（50 ms） |
@@ -26,13 +26,15 @@
 
 ```
  Node 1 (Perception)  ── BBox ──────────────┐
- Mid360               ── IMU, PointCloud2 ──┤
- Node 3 (Odometry)    ── Odometry ──────────┼──► Node 2 (oni_nav_controller) ──► cmd_vel
- Node 4 (State FSM)   ── SystemState ───────┘         │
-                                                       ├──► /nav/target_lost
-                                                       ├──► /hand
-                                                       └──► /nav/debug
+ Mid360               ── IMU, PointCloud2 ──┼──► Node 2 (oni_nav_controller) ──► cmd_vel
+ Node 3 (Odometry)    ── Odometry ──────────┘         │
+                                                      ├──► /system/state
+                                                      ├──► /nav/target_lost
+                                                      ├──► /hand
+                                                      └──► /nav/debug
 ```
+
+`/system/state` は Node 2 が publish する（3.3）。シミュレータとモックは `use_external_system_state: true` で、従来どおり外部 publisher を購読する。
 
 ### 1.3 内部モジュール構成
 
@@ -45,7 +47,8 @@
 | フェイルセーフ | `Failsafe` | ロスト検出、デッドレコニング |
 | 障害物モデル | `ObstacleModel` | LiDAR 点群から最近傍距離 |
 | NMPC ソルバー | `NmpcSolver` | Acados C API ラッパー |
-| モーション制御 | `MotionController` | 減速・再探索・Node 4 連携 |
+| モーション制御 | `MotionController` | 減速・再探索・システム状態に応じた速度整形 |
+| システム状態 | `SystemStateMachine` | `/system/state` の決定と publish |
 
 ---
 
@@ -59,7 +62,7 @@
 | `/livox/imu` | `sensor_msgs/Imu` | Mid360 | 加速度・角速度 |
 | `/livox/lidar` | `sensor_msgs/PointCloud2` | Mid360 | LiDAR 点群 |
 | `/odom` | `nav_msgs/Odometry` | Node 3 | 位置・速度 |
-| `/system/state` | `oni_msgs/SystemState` | Node 4 | FSM 状態 |
+| `/system/state` | `oni_msgs/SystemState` | 本ノード（`use_external_system_state: true` のときのみ外部） | FSM 状態 |
 
 #### `oni_msgs/BBox`
 
@@ -124,7 +127,7 @@
   5. `MotionController` による最終速度整形
   6. `/cmd_vel`, `/nav/debug` パブリッシュ
 
-### 3.2 Node 4 状態と出力の対応
+### 3.2 システム状態と出力の対応
 
 | `SystemState` | 挙動 |
 |---------------|------|
@@ -133,7 +136,29 @@
 | `LOST` | 並進を `decel_rate` で減速しつつ、原地で `reacquire_spin_rate` の左旋回 |
 | `STOP` | 段階的減速して停止 |
 
-ターゲット完全ロスト中は NMPC を停止し、`nav_status` は `REACQUIRE` となる。Node 4 が `CHASE` を出し続けていても、Node 4 の状態遷移を待たずに旋回探索を始める。
+ターゲット完全ロスト中は NMPC を停止し、`nav_status` は `REACQUIRE` となる。`system_state_mode` で `CHASE` を固定しているとき、および外部 publisher が `CHASE` のままのときは、状態遷移を待たずに旋回探索を始める。`auto` では同じタイミングで `/system/state` も `LOST` になる。
+
+### 3.3 システム状態の決定
+
+パラメータ `system_state_mode`（既定 `auto`）のとき、制御周期ごとに `SystemStateMachine` が状態を決め、`system_state_topic`（既定 `/system/state`）へ publish する。購読はしない。
+
+| 現在 | 遷移条件 | 次 |
+|------|----------|----|
+| `IDLE` | 新鮮な BBox が `lost == false` かつ `h > 0` | `CHASE` |
+| `CHASE` | BBox が `bbox_timeout_ms` 以上途切れる | `STOP` |
+| `CHASE` | 新鮮な BBox の `h <= 0` | `IDLE` |
+| `CHASE` | `lost` が `target_lost_timeout_ms` 以上継続 | `LOST` |
+| `CHASE` | 上記以外（見失い直後の 300 ms を含む） | `CHASE` |
+| `LOST` | 再び `lost == false` かつ `h > 0` | `CHASE` |
+| `LOST` | 新鮮な BBox の `h <= 0` | `IDLE` |
+| `LOST` | BBox が途切れる | `STOP` |
+| `STOP` | 追跡 BBox が戻る | `CHASE` |
+| `STOP` | `h <= 0` の BBox が戻る | `IDLE` |
+| `STOP` | 見失い中の BBox（`h > 0`）が戻る | `LOST` |
+
+`oni_person_tracker` は追跡前と登録中に `lost: true` かつ `h == 0` を出す。この間は `IDLE` で速度 0 のままになる。追跡中に見失うと直前の BBox 高さを残すので、タイムアウト後に `LOST` の探索旋回へ入る。
+
+`system_state_mode` が `idle` / `chase` / `lost` / `stop` のときはその値を固定して publish する。`use_external_system_state: true` のときは publish せず、外部の `/system/state` を購読する（Gazebo の `system_state_pub` と `mock_nav_inputs.py`）。
 
 ---
 
@@ -313,6 +338,8 @@ LiDAR が `lidar_timeout_ms` 以上途切れた場合は障害物回避とフェ
 | カテゴリ | パラメータ | デフォルト | 説明 |
 |----------|-----------|-----------|------|
 | 制御 | `control_rate_hz` | 20.0 | 制御ループ [Hz] |
+| 状態 | `system_state_mode` | `auto` | `auto` または `idle` / `chase` / `lost` / `stop`（3.3） |
+| 状態 | `use_external_system_state` | false | true のとき `/system/state` を購読し、publish しない |
 | ターゲット | `h_thresh` | 120.0 | 近距離閾値 [px] |
 | ターゲット | `h_hysteresis` | 15.0 | ヒステリシス [px] |
 | ターゲット | `K_calib` | 200.0 | 距離推定 \(K/h\)。\(K = f_y \times\) ターゲット高さ。実機で要校正 |
@@ -390,9 +417,10 @@ colcon build --packages-select oni_nav_controller
 ### 10.1 起動
 
 ```bash
-./exec.bash                                         # 本番（共通 YAML）
+./exec.bash                                         # 本番（auto: 本ノードが /system/state を出す）
 ./exec.bash override_params_file:=<robot>.yaml      # 実機固有の値を重ねる
-./exec.bash system_state:=chase                     # Node 4 なしで追従（ロボットが動く）
+./exec.bash system_state:=idle                      # 状態を IDLE に固定（推定確認）
+./exec.bash system_state:=chase                     # 状態を CHASE に固定（ロボットが動く）
 ./exec.bash mock chase                              # モック付き（実機では使わない）
 ```
 
@@ -407,6 +435,7 @@ colcon build --packages-select oni_nav_controller
 | `test_target_localizer` | 座標算出・ロスト |
 | `test_obstacle_model` | 障害物距離 |
 | `test_motion_controller` | 減速・状態連携 |
+| `test_system_state_machine` | `/system/state` の自動遷移 |
 | `test_nmpc_solver` | NMPC 求解 |
 
 ### 10.3 動作確認コマンド
@@ -441,6 +470,7 @@ oni_nav_contoler/             # ワークスペースルート
     │   ├── obstacle_model.hpp
     │   ├── nmpc_solver.hpp
     │   ├── motion_controller.hpp
+    │   ├── system_state_machine.hpp
     │   └── types.hpp
     ├── src/
     ├── c_generated_code/       # Acados 生成物
@@ -472,3 +502,4 @@ oni_nav_contoler/             # ワークスペースルート
 | 1.1 | 2026-12-15 | シミュ検証の反映: NMPC を `base_link` 上で解く（6.1）、フェーズ A 方位角の符号を修正（5.1）、ロスト判定と再探索を実装に合わせて更新（3.2 / 7.1）、パラメータの重ね合わせと生成値の注記（8 / 9.3 / 10.1）、既知の制限を追記（12） |
 | 1.2 | 2026-12-15 | 障害物コストをステージ状態の関数に（16 点）、実行時の速度・重み設定、向き合わせ、合成速度制約、BBox/LiDAR 鮮度、CHASE 減速（6 / 7 / 8 / 12） |
 | 1.3 | 2026-12-15 | Phase B の BBox 方位整合チェック（5.2）、接近時 `/hand` パルス（7.3） |
+| 1.4 | 2026-12-15 | `/system/state` を本ノードが publish する（3.3）。外部 publisher は `use_external_system_state` |
