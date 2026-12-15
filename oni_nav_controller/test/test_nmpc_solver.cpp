@@ -230,13 +230,16 @@ TEST(NmpcSolverTest, AvoidsPoleOnStraightPath)
   NmpcParams params;
   const auto avoided = run_closed_loop(params, target, pole, 120);
   EXPECT_EQ(avoided.failures, 0);
-  EXPECT_GT(avoided.min_clearance, 0.25);
+  // Soft barrier cost + Acados soft keep-out at d_safe (default 0.55).
+  EXPECT_GT(avoided.min_clearance, 0.40);
   EXPECT_LT(avoided.final_target_distance, 0.3);
 
+  // Keep-out constraint still steers around the pole when the barrier weight is 0.
   params.obstacle_weight = 0.0;
-  const auto ignored = run_closed_loop(params, target, pole, 120);
-  EXPECT_EQ(ignored.failures, 0);
-  EXPECT_LT(ignored.min_clearance, 0.15);
+  const auto constraint_only = run_closed_loop(params, target, pole, 120);
+  EXPECT_EQ(constraint_only.failures, 0);
+  EXPECT_GT(constraint_only.min_clearance, 0.40);
+  EXPECT_LT(constraint_only.final_target_distance, 0.3);
 }
 
 int main(int argc, char ** argv)

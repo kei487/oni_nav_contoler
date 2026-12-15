@@ -14,9 +14,15 @@ from casadi import SX, cos, fmax, sin, sqrt, vertcat
 Q_XY = 10.0
 R_VAL = 0.1
 S_VAL = 1.0
-D_SAFE = 0.4
-W_OBSTACLE = 50.0
+D_SAFE = 0.55
+W_OBSTACLE = 300.0
 W_HEADING = 100.0
+# Soft keep-out slack penalties (compiled). Upper slack is the keep-out violation.
+# Large enough to dominate tracking (Q_XY=10) at high speed, but still QP-feasible.
+ZL_OBS = 100.0
+ZU_OBS = 2500.0
+ZL_OBS_L1 = 10.0
+ZU_OBS_L1 = 250.0
 # Keeps the heading cost smooth at the target [m^2].
 HEADING_EPS_SQ = 0.0025
 # The heading cost fades out within about this distance of the target, or it
@@ -66,6 +72,23 @@ def obstacle_cost(px, py, p):
     return cost
 
 
+def obstacle_h_constraints(px, py, p):
+    """Distance keep-out residual: d_safe^2 - ||p - o_i||^2 (<= 0 when satisfied).
+
+    Implemented as Acados soft constraints so the QP stays feasible when the
+    robot is already inside the keep-out or the nonconvex set needs a detour.
+    Unused slots are parked far away and stay inactive.
+    """
+    d_safe = p[5]
+    d_safe_sq = d_safe * d_safe
+    constraints = []
+    for i in range(N_OBSTACLES):
+        dx = px - p[NP_FIXED + 2 * i]
+        dy = py - p[NP_FIXED + 2 * i + 1]
+        constraints.append(d_safe_sq - (dx * dx + dy * dy))
+    return constraints
+
+
 def export_oni_nmpc_model() -> AcadosModel:
     model = AcadosModel()
     model.name = "oni_nmpc"
@@ -108,10 +131,11 @@ def export_oni_nmpc_model() -> AcadosModel:
     model.cost_expr_ext_cost = tracking + control_cost + smooth_cost + obstacles + heading
     model.cost_expr_ext_cost_e = tracking + obstacles + heading
 
-    # Bounding vx and vy separately would allow sqrt(2) * V_MAX diagonally,
-    # and the optimum then turns the camera away from the target.
-    model.con_h_expr = vx ** 2 + vy ** 2
-    model.con_h_expr_e = vx ** 2 + vy ** 2
+    # Speed disk + per-obstacle distance keep-out residuals.
+    # Bounding vx/vy separately would allow sqrt(2) * V_MAX diagonally.
+    obs_h = obstacle_h_constraints(x[0], x[1], p)
+    model.con_h_expr = vertcat(vx ** 2 + vy ** 2, *obs_h)
+    model.con_h_expr_e = vertcat(vx ** 2 + vy ** 2, *obs_h)
 
     return model
 
@@ -151,12 +175,26 @@ def create_ocp() -> AcadosOcp:
     ocp.constraints.lbx_e = np.array([-OMEGA_MAX])
     ocp.constraints.ubx_e = np.array([OMEGA_MAX])
 
-    # Upper bound only: a lower bound on vx^2 + vy^2 would forbid braking
-    # once linearized.
-    ocp.constraints.lh = np.array([-ACADOS_INFTY])
-    ocp.constraints.uh = np.array([V_MAX ** 2])
-    ocp.constraints.lh_e = np.array([-ACADOS_INFTY])
-    ocp.constraints.uh_e = np.array([V_MAX ** 2])
+    # h[0]: vx^2 + vy^2 <= V_MAX^2 (hard)
+    # h[1:]: d_safe^2 - d_i^2 <= 0 (soft keep-out — nonconvex but always feasible)
+    nh = 1 + N_OBSTACLES
+    ocp.constraints.lh = np.full(nh, -ACADOS_INFTY)
+    ocp.constraints.uh = np.concatenate([[V_MAX ** 2], np.zeros(N_OBSTACLES)])
+    ocp.constraints.lh_e = np.full(nh, -ACADOS_INFTY)
+    ocp.constraints.uh_e = np.concatenate([[V_MAX ** 2], np.zeros(N_OBSTACLES)])
+
+    # Soften only the obstacle residuals (indices 1..N_OBSTACLES), not speed.
+    ocp.constraints.idxsh = np.arange(1, nh)
+    ocp.constraints.idxsh_e = np.arange(1, nh)
+    ns = N_OBSTACLES
+    ocp.cost.Zl = ZL_OBS * np.ones(ns)
+    ocp.cost.Zu = ZU_OBS * np.ones(ns)
+    ocp.cost.zl = ZL_OBS_L1 * np.ones(ns)
+    ocp.cost.zu = ZU_OBS_L1 * np.ones(ns)
+    ocp.cost.Zl_e = ZL_OBS * np.ones(ns)
+    ocp.cost.Zu_e = ZU_OBS * np.ones(ns)
+    ocp.cost.zl_e = ZL_OBS_L1 * np.ones(ns)
+    ocp.cost.zu_e = ZU_OBS_L1 * np.ones(ns)
 
     ocp.constraints.x0 = np.zeros(nx)
 

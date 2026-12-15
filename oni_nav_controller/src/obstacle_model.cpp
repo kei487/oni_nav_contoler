@@ -28,6 +28,8 @@ std::vector<Eigen::Vector2d> ObstacleModel::build_obstacle_set(
   std::vector<Eigen::Vector2d> obstacles;
   std::unordered_set<uint64_t> occupied_cells;
 
+  // obstacle_min_range is the circular footprint self-filter: drop returns on
+  // the robot body, but keep near-field obstacle points just outside it.
   for (const auto & point : lidar_points_base) {
     if (point.z() < params_.obstacle_min_height || point.z() > params_.obstacle_max_height) {
       continue;

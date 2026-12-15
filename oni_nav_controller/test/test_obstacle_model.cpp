@@ -30,7 +30,7 @@ TEST(ObstacleModelTest, KeepsOnlyPointsInHeightBandAndRangeRing)
   std::vector<Eigen::Vector3d> points;
   points.emplace_back(1.0, 0.0, 0.0);   // floor
   points.emplace_back(1.0, 0.0, 2.0);   // above the robot
-  points.emplace_back(0.1, 0.0, 0.5);   // robot body
+  points.emplace_back(0.1, 0.0, 0.5);   // inside footprint self-filter
   points.emplace_back(5.0, 0.0, 0.5);   // beyond obstacle_max_range
   points.emplace_back(1.5, 0.5, 0.5);
 
@@ -38,6 +38,22 @@ TEST(ObstacleModelTest, KeepsOnlyPointsInHeightBandAndRangeRing)
   ASSERT_EQ(obstacles.size(), 1u);
   EXPECT_NEAR(obstacles.front().x(), 1.5, 1e-6);
   EXPECT_NEAR(obstacles.front().y(), 0.5, 1e-6);
+}
+
+TEST(ObstacleModelTest, KeepsNearFieldPointsOutsideFootprint)
+{
+  // Points between the footprint radius and the old 0.2 m cutoff must remain
+  // available to the keep-out constraint.
+  NmpcParams params;
+  params.obstacle_min_range = 0.12;
+  ObstacleModel model(params);
+  std::vector<Eigen::Vector3d> points;
+  points.emplace_back(0.08, 0.0, 0.5);  // body
+  points.emplace_back(0.16, 0.0, 0.5);  // near-field obstacle
+
+  const auto obstacles = model.build_obstacle_set(points, Target2D{});
+  ASSERT_EQ(obstacles.size(), 1u);
+  EXPECT_NEAR(obstacles.front().x(), 0.16, 1e-6);
 }
 
 TEST(ObstacleModelTest, ThinsPointsToOnePerGridCell)

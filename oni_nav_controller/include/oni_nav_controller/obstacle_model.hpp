@@ -16,8 +16,9 @@ class ObstacleModel
 public:
   explicit ObstacleModel(const NmpcParams & params = NmpcParams{});
 
-  // LiDAR points (base_link) inside the height band and range ring, away from
-  // the target, thinned to one point per grid cell.
+  // LiDAR points (base_link) inside the height band, outside the footprint
+  // self-filter (obstacle_min_range), within max range, away from the target,
+  // thinned to one point per grid cell.
   std::vector<Eigen::Vector2d> build_obstacle_set(
     const std::vector<Eigen::Vector3d> & lidar_points_base,
     const Target2D & target) const;

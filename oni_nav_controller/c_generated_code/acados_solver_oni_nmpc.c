@@ -414,8 +414,8 @@ void oni_nmpc_acados_create_set_default_parameters(oni_nmpc_solver_capsule* caps
     const int N = capsule->nlp_solver_plan->N;
     // initialize parameters to nominal value
     double* p = calloc(NP, sizeof(double));
-    p[5] = 0.4;
-    p[6] = 50;
+    p[5] = 0.55;
+    p[6] = 300;
     p[7] = 100;
     p[8] = 1000;
     p[9] = 1000;
@@ -520,8 +520,173 @@ void oni_nmpc_acados_setup_nlp_in(oni_nmpc_solver_capsule* capsule, const int N,
 
 
 
+    // slacks
+    double* zlumem = calloc(4*NS, sizeof(double));
+    double* Zl = zlumem+NS*0;
+    double* Zu = zlumem+NS*1;
+    double* zl = zlumem+NS*2;
+    double* zu = zlumem+NS*3;
+    // change only the non-zero elements:
+    Zl[0] = 100;
+    Zl[1] = 100;
+    Zl[2] = 100;
+    Zl[3] = 100;
+    Zl[4] = 100;
+    Zl[5] = 100;
+    Zl[6] = 100;
+    Zl[7] = 100;
+    Zl[8] = 100;
+    Zl[9] = 100;
+    Zl[10] = 100;
+    Zl[11] = 100;
+    Zl[12] = 100;
+    Zl[13] = 100;
+    Zl[14] = 100;
+    Zl[15] = 100;
+    Zu[0] = 2500;
+    Zu[1] = 2500;
+    Zu[2] = 2500;
+    Zu[3] = 2500;
+    Zu[4] = 2500;
+    Zu[5] = 2500;
+    Zu[6] = 2500;
+    Zu[7] = 2500;
+    Zu[8] = 2500;
+    Zu[9] = 2500;
+    Zu[10] = 2500;
+    Zu[11] = 2500;
+    Zu[12] = 2500;
+    Zu[13] = 2500;
+    Zu[14] = 2500;
+    Zu[15] = 2500;
+    zl[0] = 10;
+    zl[1] = 10;
+    zl[2] = 10;
+    zl[3] = 10;
+    zl[4] = 10;
+    zl[5] = 10;
+    zl[6] = 10;
+    zl[7] = 10;
+    zl[8] = 10;
+    zl[9] = 10;
+    zl[10] = 10;
+    zl[11] = 10;
+    zl[12] = 10;
+    zl[13] = 10;
+    zl[14] = 10;
+    zl[15] = 10;
+    zu[0] = 250;
+    zu[1] = 250;
+    zu[2] = 250;
+    zu[3] = 250;
+    zu[4] = 250;
+    zu[5] = 250;
+    zu[6] = 250;
+    zu[7] = 250;
+    zu[8] = 250;
+    zu[9] = 250;
+    zu[10] = 250;
+    zu[11] = 250;
+    zu[12] = 250;
+    zu[13] = 250;
+    zu[14] = 250;
+    zu[15] = 250;
+
+    for (int i = 1; i < N; i++)
+    {
+        ocp_nlp_cost_model_set(nlp_config, nlp_dims, nlp_in, i, "Zl", Zl);
+        ocp_nlp_cost_model_set(nlp_config, nlp_dims, nlp_in, i, "Zu", Zu);
+        ocp_nlp_cost_model_set(nlp_config, nlp_dims, nlp_in, i, "zl", zl);
+        ocp_nlp_cost_model_set(nlp_config, nlp_dims, nlp_in, i, "zu", zu);
+    }
+    free(zlumem);
 
 
+    // slacks terminal
+    double* zluemem = calloc(4*NSN, sizeof(double));
+    double* Zl_e = zluemem+NSN*0;
+    double* Zu_e = zluemem+NSN*1;
+    double* zl_e = zluemem+NSN*2;
+    double* zu_e = zluemem+NSN*3;
+
+    // change only the non-zero elements:
+    
+    Zl_e[0] = 100;
+    Zl_e[1] = 100;
+    Zl_e[2] = 100;
+    Zl_e[3] = 100;
+    Zl_e[4] = 100;
+    Zl_e[5] = 100;
+    Zl_e[6] = 100;
+    Zl_e[7] = 100;
+    Zl_e[8] = 100;
+    Zl_e[9] = 100;
+    Zl_e[10] = 100;
+    Zl_e[11] = 100;
+    Zl_e[12] = 100;
+    Zl_e[13] = 100;
+    Zl_e[14] = 100;
+    Zl_e[15] = 100;
+
+    
+    Zu_e[0] = 2500;
+    Zu_e[1] = 2500;
+    Zu_e[2] = 2500;
+    Zu_e[3] = 2500;
+    Zu_e[4] = 2500;
+    Zu_e[5] = 2500;
+    Zu_e[6] = 2500;
+    Zu_e[7] = 2500;
+    Zu_e[8] = 2500;
+    Zu_e[9] = 2500;
+    Zu_e[10] = 2500;
+    Zu_e[11] = 2500;
+    Zu_e[12] = 2500;
+    Zu_e[13] = 2500;
+    Zu_e[14] = 2500;
+    Zu_e[15] = 2500;
+
+    
+    zl_e[0] = 10;
+    zl_e[1] = 10;
+    zl_e[2] = 10;
+    zl_e[3] = 10;
+    zl_e[4] = 10;
+    zl_e[5] = 10;
+    zl_e[6] = 10;
+    zl_e[7] = 10;
+    zl_e[8] = 10;
+    zl_e[9] = 10;
+    zl_e[10] = 10;
+    zl_e[11] = 10;
+    zl_e[12] = 10;
+    zl_e[13] = 10;
+    zl_e[14] = 10;
+    zl_e[15] = 10;
+
+    
+    zu_e[0] = 250;
+    zu_e[1] = 250;
+    zu_e[2] = 250;
+    zu_e[3] = 250;
+    zu_e[4] = 250;
+    zu_e[5] = 250;
+    zu_e[6] = 250;
+    zu_e[7] = 250;
+    zu_e[8] = 250;
+    zu_e[9] = 250;
+    zu_e[10] = 250;
+    zu_e[11] = 250;
+    zu_e[12] = 250;
+    zu_e[13] = 250;
+    zu_e[14] = 250;
+    zu_e[15] = 250;
+
+    ocp_nlp_cost_model_set(nlp_config, nlp_dims, nlp_in, N, "Zl", Zl_e);
+    ocp_nlp_cost_model_set(nlp_config, nlp_dims, nlp_in, N, "Zu", Zu_e);
+    ocp_nlp_cost_model_set(nlp_config, nlp_dims, nlp_in, N, "zl", zl_e);
+    ocp_nlp_cost_model_set(nlp_config, nlp_dims, nlp_in, N, "zu", zu_e);
+    free(zluemem);
 
     /**** Constraints ****/
 
@@ -594,6 +759,38 @@ void oni_nmpc_acados_setup_nlp_in(oni_nmpc_solver_capsule* capsule, const int N,
 
 
 
+    // set up soft bounds for nonlinear constraints
+    int* idxsh = malloc(NSH * sizeof(int));
+    
+    idxsh[0] = 1;
+    idxsh[1] = 2;
+    idxsh[2] = 3;
+    idxsh[3] = 4;
+    idxsh[4] = 5;
+    idxsh[5] = 6;
+    idxsh[6] = 7;
+    idxsh[7] = 8;
+    idxsh[8] = 9;
+    idxsh[9] = 10;
+    idxsh[10] = 11;
+    idxsh[11] = 12;
+    idxsh[12] = 13;
+    idxsh[13] = 14;
+    idxsh[14] = 15;
+    idxsh[15] = 16;
+    double* lush = calloc(2*NSH, sizeof(double));
+    double* lsh = lush;
+    double* ush = lush + NSH;
+    
+
+    for (int i = 1; i < N; i++)
+    {
+        ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, i, "idxsh", idxsh);
+        ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, i, "lsh", lsh);
+        ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, i, "ush", ush);
+    }
+    free(idxsh);
+    free(lush);
 
 
 
@@ -628,6 +825,22 @@ void oni_nmpc_acados_setup_nlp_in(oni_nmpc_solver_capsule* capsule, const int N,
 
     
     lh[0] = -10000000000;
+    lh[1] = -10000000000;
+    lh[2] = -10000000000;
+    lh[3] = -10000000000;
+    lh[4] = -10000000000;
+    lh[5] = -10000000000;
+    lh[6] = -10000000000;
+    lh[7] = -10000000000;
+    lh[8] = -10000000000;
+    lh[9] = -10000000000;
+    lh[10] = -10000000000;
+    lh[11] = -10000000000;
+    lh[12] = -10000000000;
+    lh[13] = -10000000000;
+    lh[14] = -10000000000;
+    lh[15] = -10000000000;
+    lh[16] = -10000000000;
 
     
     uh[0] = 1;
@@ -671,6 +884,35 @@ void oni_nmpc_acados_setup_nlp_in(oni_nmpc_solver_capsule* capsule, const int N,
 
 
 
+    // set up soft bounds for nonlinear constraints
+    int* idxsh_e = malloc(NSHN * sizeof(int));
+    
+    idxsh_e[0] = 1;
+    idxsh_e[1] = 2;
+    idxsh_e[2] = 3;
+    idxsh_e[3] = 4;
+    idxsh_e[4] = 5;
+    idxsh_e[5] = 6;
+    idxsh_e[6] = 7;
+    idxsh_e[7] = 8;
+    idxsh_e[8] = 9;
+    idxsh_e[9] = 10;
+    idxsh_e[10] = 11;
+    idxsh_e[11] = 12;
+    idxsh_e[12] = 13;
+    idxsh_e[13] = 14;
+    idxsh_e[14] = 15;
+    idxsh_e[15] = 16;
+    double* lush_e = calloc(2*NSHN, sizeof(double));
+    double* lsh_e = lush_e;
+    double* ush_e = lush_e + NSHN;
+    
+
+    ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, N, "idxsh", idxsh_e);
+    ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, N, "lsh", lsh_e);
+    ocp_nlp_constraints_model_set(nlp_config, nlp_dims, nlp_in, N, "ush", ush_e);
+    free(idxsh_e);
+    free(lush_e);
 
 
 
@@ -685,6 +927,22 @@ void oni_nmpc_acados_setup_nlp_in(oni_nmpc_solver_capsule* capsule, const int N,
     double* uh_e = luh_e + NHN;
     
     lh_e[0] = -10000000000;
+    lh_e[1] = -10000000000;
+    lh_e[2] = -10000000000;
+    lh_e[3] = -10000000000;
+    lh_e[4] = -10000000000;
+    lh_e[5] = -10000000000;
+    lh_e[6] = -10000000000;
+    lh_e[7] = -10000000000;
+    lh_e[8] = -10000000000;
+    lh_e[9] = -10000000000;
+    lh_e[10] = -10000000000;
+    lh_e[11] = -10000000000;
+    lh_e[12] = -10000000000;
+    lh_e[13] = -10000000000;
+    lh_e[14] = -10000000000;
+    lh_e[15] = -10000000000;
+    lh_e[16] = -10000000000;
 
     
     uh_e[0] = 1;

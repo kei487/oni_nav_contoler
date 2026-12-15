@@ -83,12 +83,12 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   nmpc_params.omega_max = declare_parameter<double>("omega_max", 2.0);
   nmpc_params.a_max = declare_parameter<double>("a_max", 2.0);
   nmpc_params.alpha_max = declare_parameter<double>("alpha_max", 4.0);
-  nmpc_params.d_safe = declare_parameter<double>("d_safe", 0.4);
-  nmpc_params.obstacle_weight = declare_parameter<double>("obstacle_weight", 50.0);
+  nmpc_params.d_safe = declare_parameter<double>("d_safe", 0.55);
+  nmpc_params.obstacle_weight = declare_parameter<double>("obstacle_weight", 300.0);
   nmpc_params.heading_weight = declare_parameter<double>("heading_weight", 100.0);
   nmpc_params.obstacle_min_height = declare_parameter<double>("obstacle_min_height", 0.05);
   nmpc_params.obstacle_max_height = declare_parameter<double>("obstacle_max_height", 1.5);
-  nmpc_params.obstacle_min_range = declare_parameter<double>("obstacle_min_range", 0.2);
+  nmpc_params.obstacle_min_range = declare_parameter<double>("obstacle_min_range", 0.12);
   nmpc_params.obstacle_max_range = declare_parameter<double>("obstacle_max_range", 3.0);
   nmpc_params.target_exclude_radius = declare_parameter<double>("target_exclude_radius", 0.5);
   nmpc_enabled_ = nmpc_solver_.initialize(nmpc_params);

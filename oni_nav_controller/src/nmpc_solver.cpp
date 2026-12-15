@@ -28,8 +28,9 @@ static_assert(
   "parameter layout does not match the generated solver");
 static_assert(
   ONI_NMPC_NBU == 3 && ONI_NMPC_NBX == 1 && ONI_NMPC_NBXN == 1 &&
-  ONI_NMPC_NH == 1 && ONI_NMPC_NHN == 1,
-  "apply_limits() expects bounds on (ax, ay, alpha), omega and vx^2 + vy^2");
+  ONI_NMPC_NH == 1 + kMaxObstacles && ONI_NMPC_NHN == 1 + kMaxObstacles,
+  "apply_limits() expects bounds on (ax, ay, alpha), omega, vx^2+vy^2 "
+  "and one soft distance keep-out per obstacle slot");
 // Unused obstacle slots are parked far away, where they cost nothing.
 constexpr double kParkedObstacle = 1.0e3;
 
@@ -226,7 +227,12 @@ void NmpcSolver::apply_limits()
   double ubu[ONI_NMPC_NBU] = {params_.a_max, params_.a_max, params_.alpha_max};
   double lbx[ONI_NMPC_NBX] = {-params_.omega_max};
   double ubx[ONI_NMPC_NBX] = {params_.omega_max};
-  double uh[ONI_NMPC_NH] = {params_.v_max * params_.v_max};
+  // h[0] = vx^2 + vy^2 (hard); h[1..] = d_safe^2 - ||p-o_i||^2 (soft keep-out).
+  double uh[ONI_NMPC_NH];
+  uh[0] = params_.v_max * params_.v_max;
+  for (int i = 1; i < ONI_NMPC_NH; ++i) {
+    uh[i] = 0.0;
+  }
 
   auto * config = acados_->nlp_config;
   auto * dims = acados_->nlp_dims;

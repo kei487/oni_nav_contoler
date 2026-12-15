@@ -108,12 +108,15 @@ struct NmpcParams
   double omega_max{2.0};
   double a_max{2.0};
   double alpha_max{4.0};
-  double d_safe{0.4};
-  double obstacle_weight{50.0};
+  double d_safe{0.55};
+  double obstacle_weight{300.0};
   double heading_weight{100.0};
   double obstacle_min_height{0.05};
   double obstacle_max_height{1.5};
-  double obstacle_min_range{0.2};
+  // Footprint self-filter radius in base_link [m]. Points closer than this are
+  // treated as the robot body; near-field obstacle returns outside the
+  // footprint (including < 0.2 m) are kept for avoidance.
+  double obstacle_min_range{0.12};
   double obstacle_max_range{3.0};
   double target_exclude_radius{0.5};
 };
