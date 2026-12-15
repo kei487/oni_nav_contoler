@@ -1,3 +1,4 @@
+#include <cmath>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -126,6 +127,41 @@ TEST(TargetLocalizerTest, PhaseATargetOnImageRightIsOnRobotRight)
   EXPECT_GT(target.x, 0.0);
   EXPECT_LT(target.y, 0.0);
   EXPECT_GT(TargetLocalizer::bbox_to_bearing(160.0, 640.0, 1.047), 0.0);
+}
+
+TEST(TargetLocalizerTest, PhaseBFallsBackWhenClusterBearingDisagrees)
+{
+  TargetLocalizerParams params = default_params();
+  params.h_thresh = 50.0;
+  params.phase_b_max_bearing_error = 15.0 * M_PI / 180.0;
+  TargetLocalizer localizer(params);
+
+  // BBox says the target is on the image center (bearing ~0).
+  BBoxInput bbox;
+  bbox.u = 320.0;
+  bbox.h = 120.0;
+  bbox.area_ratio = 0.2;
+  bbox.lost = false;
+
+  // LiDAR cluster is far to the left (~45 deg), so Phase B must be rejected.
+  std::vector<Eigen::Vector3d> points;
+  for (int i = 0; i < 8; ++i) {
+    points.emplace_back(1.5 + 0.02 * i, 1.5 + 0.02 * i, 0.05 + 0.02 * i);
+  }
+
+  CameraTransform tf;
+  tf.valid = true;
+  Eigen::Matrix3d rotation;
+  rotation << 0.0, -1.0, 0.0,
+    0.0, 0.0, -1.0,
+    1.0, 0.0, 0.0;
+  tf.base_to_camera.linear() = rotation;
+  localizer.update(bbox, points, tf, 0.05);
+
+  const auto target = localizer.get_target();
+  ASSERT_TRUE(target.valid);
+  EXPECT_NEAR(target.y, 0.0, 0.15);
+  EXPECT_LT(std::abs(std::atan2(target.y, target.x)), 10.0 * M_PI / 180.0);
 }
 
 TEST(TargetLocalizerTest, PhaseAAndPhaseBAgreeOnLateralSide)

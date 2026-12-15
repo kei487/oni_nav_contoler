@@ -15,6 +15,27 @@ double clamp_min(double value, double min_value)
   return std::max(value, min_value);
 }
 
+double wrap_angle(double angle)
+{
+  while (angle > M_PI) {
+    angle -= 2.0 * M_PI;
+  }
+  while (angle < -M_PI) {
+    angle += 2.0 * M_PI;
+  }
+  return angle;
+}
+
+bool phase_b_agrees_with_bbox(
+  const Target2D & phase_b, double bbox_bearing, double max_error)
+{
+  if (!phase_b.valid || max_error < 0.0) {
+    return false;
+  }
+  const double cluster_bearing = std::atan2(phase_b.y, phase_b.x);
+  return std::abs(wrap_angle(cluster_bearing - bbox_bearing)) <= max_error;
+}
+
 }  // namespace
 
 TargetLocalizer::TargetLocalizer(
@@ -64,7 +85,13 @@ void TargetLocalizer::update(
     frustum_has_points_ = frustum_points;
   }
 
-  const bool lidar_valid = phase_b_target.valid;
+  const Target2D phase_a_target = compute_phase_a(bbox);
+  const double bbox_bearing = bbox_to_bearing(
+    bbox.u, params_.image_width, params_.camera_h_fov);
+  // A cluster that does not line up with the BBox is usually the wrong object
+  // (or a lagging centroid); prefer the BBox estimate instead.
+  const bool lidar_valid = phase_b_agrees_with_bbox(
+    phase_b_target, bbox_bearing, params_.phase_b_max_bearing_error);
   if (lidar_valid) {
     ++lidar_valid_streak_;
   } else {
@@ -77,16 +104,20 @@ void TargetLocalizer::update(
   const auto phase = phase_fsm_.get_phase();
   if (phase == TargetPhase::B && lidar_valid) {
     target_ = phase_b_target;
-  } else if (phase == TargetPhase::B && !lidar_valid && last_valid_target_.valid) {
+  } else if (phase == TargetPhase::B && phase_b_target.valid) {
+    // Cluster found but its bearing disagrees with the BBox: use Phase A.
+    failsafe_.on_lidar_occlusion(false);
+    target_ = phase_a_target;
+  } else if (phase == TargetPhase::B && last_valid_target_.valid) {
     failsafe_.on_lidar_occlusion(true);
     if (failsafe_.occlusion_mode() == OcclusionMode::DEAD_RECKON) {
       target_ = failsafe_.dead_reckon_target(last_valid_target_, dt);
     } else {
-      target_ = compute_phase_a(bbox);
+      target_ = phase_a_target;
     }
   } else {
     failsafe_.on_lidar_occlusion(false);
-    target_ = compute_phase_a(bbox);
+    target_ = phase_a_target;
   }
 
   if (target_.valid && last_valid_target_.valid && dt > 0.0) {

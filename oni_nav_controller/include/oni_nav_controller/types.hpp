@@ -83,6 +83,9 @@ struct TargetLocalizerParams
   double leg_cluster_min_height{0.05};
   double leg_cluster_max_height{1.2};
   double leg_cluster_max_width{0.8};
+  // Phase B cluster bearing must stay within this of the BBox bearing, or
+  // the estimate falls back to Phase A [rad].
+  double phase_b_max_bearing_error{0.5235987755982988};  // 30 deg
 };
 
 struct FailsafeParams
