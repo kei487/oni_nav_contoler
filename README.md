@@ -128,6 +128,9 @@ NavControllerNode started at 20.0 Hz (NMPC enabled, cmd_vel: /cmd_vel, odom: /od
 | `cmd_vel_topic` | （空 = YAML の値） | 出力トピックを上書き |
 | `odom_topic` | （空 = YAML の値） | オドメトリのトピックを上書き |
 | `use_sim_time` | `false` | シミュレーション時刻を使う |
+| `publish_camera_tf` | `true` | `base_link` → `camera_link` → `camera_optical_frame` を publish（`use_sim_time:=true` のときは出さない） |
+| `camera_xyz` | `0 0 0` | `base_link` → `camera_link` の並進 [m]（空白区切り） |
+| `camera_rpy` | `0 0 0` | `base_link` → `camera_link` の RPY [rad]（空白区切り） |
 | `system_state` | （空） | `idle` / `chase` / `lost` / `stop` を指定すると `/system/state` を 10 Hz で publish する（Node 4 なしでの動作確認用） |
 | `respawn` | `false` | ノードが終了したら 2 s 後に再起動する |
 | `log_level` | `info` | ログレベル |
@@ -140,7 +143,8 @@ NavControllerNode started at 20.0 Hz (NMPC enabled, cmd_vel: /cmd_vel, odom: /od
    ```
 2. TF を確認します（[TF](#tf) を参照）。
    ```bash
-   ros2 run tf2_ros tf2_echo base_link <camera_frame>
+   ros2 run tf2_ros tf2_echo base_link camera_link
+   ros2 run tf2_ros tf2_echo base_link camera_optical_frame
    ros2 run tf2_ros tf2_echo base_link livox_frame
    ```
 3. `system_state:=idle` で起動します。この状態では出力が常に 0 なので、推定値だけを確認できます。ターゲットを前方や左右に置き、`ros2 topic echo /nav/debug` の `p_target` が実際の位置と合っているかを見てください。`p_target` は `base_link` 座標 [m] で、x が前方、**y が左を正**とします。距離がずれる場合は `K_calib` を校正します。
@@ -288,7 +292,17 @@ cd ~/oni_ws && colcon build --symlink-install --packages-select oni_nav_controll
 | `base_frame` → `camera_frame` | フェーズ B の視錐台の計算 | フェーズ B を使わない（`Camera TF lookup failed` の WARN） |
 | `base_frame` → 点群の `frame_id`（livox_ros_driver2 の既定は `livox_frame`） | 点群を `base_link` に変換 | 点群を使わない。フェーズ B も障害物も無効（`LiDAR TF lookup failed` の WARN） |
 
-URDF（robot_state_publisher）か `static_transform_publisher` で配信してください。IMU は TF で変換せず、そのまま `base_link` の値として扱います。
+実機では `nav_controller.launch.py` が次の static TF を出します（`use_sim_time:=true` のシミュでは出しません。Gazebo の URDF と衝突しないため）。
+
+```
+base_link → camera_link → camera_optical_frame
+```
+
+- `camera_optical_frame` は `oni_person_tracker` の `image.frame_id` および本ノードの `camera_frame` 既定と一致します。
+- `camera_link` → `camera_optical_frame` は REP-103 の光学回転（roll/yaw = −π/2）です。
+- `base_link` → `camera_link` の既定は恒等変換です。取付が分かったら `camera_xyz` / `camera_rpy` で合わせてください。
+
+LiDAR の TF は URDF（robot_state_publisher）か別の `static_transform_publisher` で配信してください。IMU は TF で変換せず、そのまま `base_link` の値として扱います。
 
 ## 動作確認とトラブルシュート
 

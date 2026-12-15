@@ -6,8 +6,12 @@ there carry over. Parameters are applied in order, later entries win:
   1. params_file           shared tuning (config/nav_controller.yaml)
   2. override_params_file  robot- or simulator-specific YAML (optional)
   3. cmd_vel_topic / odom_topic / use_sim_time launch arguments
+
+On the real robot (use_sim_time:=false), publishes static TF
+base_link -> camera_link -> camera_optical_frame to match oni_person_tracker.
 """
 
+import math
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -19,9 +23,21 @@ from launch_ros.actions import Node
 # oni_msgs/msg/SystemState
 SYSTEM_STATES = {'idle': 0, 'chase': 1, 'lost': 2, 'stop': 3}
 
+# REP-103 optical frame: z forward, x right, y down
+_OPTICAL_ROLL = str(-math.pi / 2)
+_OPTICAL_PITCH = '0'
+_OPTICAL_YAW = str(-math.pi / 2)
+
 
 def _is_true(value):
     return value.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _split_triple(value, name):
+    parts = value.split()
+    if len(parts) != 3:
+        raise RuntimeError(f'{name} must be three space-separated numbers, got {value!r}')
+    return parts
 
 
 def _launch_setup(context, *args, **kwargs):
@@ -37,7 +53,8 @@ def _launch_setup(context, *args, **kwargs):
     parameters = [params_file]
     if override_params_file:
         parameters.append(override_params_file)
-    overrides = {'use_sim_time': _is_true(arg('use_sim_time'))}
+    use_sim_time = _is_true(arg('use_sim_time'))
+    overrides = {'use_sim_time': use_sim_time}
     for key in ('cmd_vel_topic', 'odom_topic'):
         if arg(key):
             overrides[key] = arg(key)
@@ -65,6 +82,36 @@ def _launch_setup(context, *args, **kwargs):
             additional_env=additional_env,
         ),
     ]
+
+    # Real robot only: Gazebo robot_state_publisher already owns camera_link.
+    if _is_true(arg('publish_camera_tf')) and not use_sim_time:
+        xyz = _split_triple(arg('camera_xyz'), 'camera_xyz')
+        rpy = _split_triple(arg('camera_rpy'), 'camera_rpy')
+        actions.append(LogInfo(
+            msg=f'[oni_nav] static TF base_link -> camera_link '
+                f'(xyz={xyz}, rpy={rpy}) -> camera_optical_frame'))
+        actions.append(Node(
+            package='tf2_ros',
+            executable='static_transform_publisher',
+            name='camera_link_tf',
+            arguments=[
+                '--x', xyz[0], '--y', xyz[1], '--z', xyz[2],
+                '--roll', rpy[0], '--pitch', rpy[1], '--yaw', rpy[2],
+                '--frame-id', 'base_link',
+                '--child-frame-id', 'camera_link',
+            ],
+        ))
+        actions.append(Node(
+            package='tf2_ros',
+            executable='static_transform_publisher',
+            name='camera_optical_tf',
+            arguments=[
+                '--x', '0', '--y', '0', '--z', '0',
+                '--roll', _OPTICAL_ROLL, '--pitch', _OPTICAL_PITCH, '--yaw', _OPTICAL_YAW,
+                '--frame-id', 'camera_link',
+                '--child-frame-id', 'camera_optical_frame',
+            ],
+        ))
 
     system_state = arg('system_state').lower()
     if system_state:
@@ -108,6 +155,19 @@ def generate_launch_description():
             description='Override odom_topic (empty: use YAML)',
         ),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument(
+            'publish_camera_tf', default_value='true',
+            description='Publish base_link -> camera_link -> camera_optical_frame '
+                        '(skipped when use_sim_time is true)',
+        ),
+        DeclareLaunchArgument(
+            'camera_xyz', default_value='0 0 0',
+            description='base_link -> camera_link translation [m] (space-separated x y z)',
+        ),
+        DeclareLaunchArgument(
+            'camera_rpy', default_value='0 0 0',
+            description='base_link -> camera_link RPY [rad] (space-separated roll pitch yaw)',
+        ),
         DeclareLaunchArgument(
             'system_state', default_value='',
             description='idle | chase | lost | stop: publish /system/state at 10 Hz for '
