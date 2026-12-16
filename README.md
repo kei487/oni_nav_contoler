@@ -138,6 +138,7 @@ NavControllerNode started at 20.0 Hz (NMPC enabled, cmd_vel: /cmd_vel, odom: /od
 | `override_params_file` | （空） | ロボットやシミュレータ固有の上書き YAML |
 | `cmd_vel_topic` | （空 = YAML の値） | 出力トピックを上書き |
 | `odom_topic` | （空 = YAML の値） | オドメトリのトピックを上書き |
+| `use_cmd_vel_odom` | `false` | `true` で速度指令を積分する暫定オドメトリノードも起動 |
 | `use_sim_time` | `false` | シミュレーション時刻を使う |
 | `publish_lidar_tf` | `true` | 実機で `base_link` → `lidar_link` を配信。URDF 等で配信済みなら `false` |
 | `publish_camera_tf` | `true` | `base_link` → `camera_link` → `camera_optical_frame` を publish（`use_sim_time:=true` のときは出さない） |
@@ -169,6 +170,21 @@ NavControllerNode started at 20.0 Hz (NMPC enabled, cmd_vel: /cmd_vel, odom: /od
 5. 周囲の安全を確保して実走します。見失うと `LOST` でその場旋回し、再捕捉で追従に戻ります。
 
 `system_state:=chase` は、対象が写っていなくてもロスト判定のあと探索旋回に入ります。すぐに止められる状態で実行してください。引数なしの `auto` は、一度追跡してから見失うまで旋回しません。
+
+### ドライバ完成までの暫定オドメトリ
+
+ドライバが `/odom` を配信するまでは、`use_cmd_vel_odom:=true` を指定してナビと暫定ノードを一緒に起動できます。
+
+```bash
+source ~/oni_ws/install/setup.bash
+ros2 launch oni_nav_controller nav_controller.launch.py use_cmd_vel_odom:=true
+```
+
+ナビと同じ速度指令・オドメトリのトピック、機体フレーム、時刻を使います。ドライバがオドメトリを配信するようになったら、`use_cmd_vel_odom` を省いて起動してください。
+
+`/cmd_vel`（`geometry_msgs/msg/Twist`）の `linear.x`、`linear.y`、`angular.z` を積分し、起動時の原点からの姿勢と機体座標系の速度を `/odom`（`nav_msgs/msg/Odometry`）に既定で 20 Hz で配信します。最後の指令から 0.5 秒で積分を止め、姿勢を保持してゼロ速度を配信します。例えば `linear.x = 1.0 m/s` の指令を一度だけ受信した場合、既定の設定で前進距離は 0.5 m です。速度指令からの推定なので、滑りや空転、車体の停止による実際の動きとの差が積み重なります。配信対象は Odometry メッセージのみです。
+
+単独で動作確認するときは `ros2 run oni_nav_controller cmd_vel_odom_node` で起動できます。単独起動では `--ros-args -p` で `cmd_vel_topic`、`odom_topic`、`publish_rate_hz`、`cmd_vel_timeout`（秒）、`odom_frame_id`、`base_frame_id` を変更できます。
 
 ### モック（ハードウェアなし）
 

@@ -92,7 +92,10 @@ set_target_properties(nav_controller_node PROPERTIES
   INSTALL_RPATH "${ACADOS_LIB_DIR}"
 )
 
-install(TARGETS oni_nav_core nav_controller_node
+add_executable(cmd_vel_odom_node src/cmd_vel_odom_node.cpp)
+ament_target_dependencies(cmd_vel_odom_node rclcpp geometry_msgs nav_msgs)
+
+install(TARGETS oni_nav_core nav_controller_node cmd_vel_odom_node
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME}
@@ -124,6 +127,15 @@ endif()
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(ament_cmake_ros REQUIRED)
+  find_package(launch_testing_ament_cmake REQUIRED)
+  add_launch_test(test/test_cmd_vel_odom.py
+    RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
+    ENV ROS_LOCALHOST_ONLY=1
+    TARGET test_cmd_vel_odom
+    ARGS "executable:=$<TARGET_FILE:cmd_vel_odom_node>"
+  )
+
   ament_add_gtest(test_state_estimator test/test_state_estimator.cpp)
   target_link_libraries(test_state_estimator oni_nav_core)
 

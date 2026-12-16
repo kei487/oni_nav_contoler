@@ -27,6 +27,7 @@ SYSTEM_STATES = {'idle': 0, 'chase': 1, 'lost': 2, 'stop': 3}
 _OPTICAL_ROLL = str(-math.pi / 2)
 _OPTICAL_PITCH = '0'
 _OPTICAL_YAW = str(-math.pi / 2)
+_NAV_NODE_NAME = 'nav_controller_node'
 
 
 def _is_true(value):
@@ -95,13 +96,23 @@ def _launch_setup(context, *args, **kwargs):
     actions.append(Node(
             package='oni_nav_controller',
             executable='nav_controller_node',
-            name='nav_controller_node',
+            name=_NAV_NODE_NAME,
             output='screen',
             parameters=parameters,
             arguments=['--ros-args', '--log-level', arg('log_level')],
             respawn=_is_true(arg('respawn')),
             respawn_delay=2.0,
             additional_env=additional_env,
+        ))
+
+    if _is_true(arg('use_cmd_vel_odom')):
+        actions.append(Node(
+            package='oni_nav_controller',
+            executable='cmd_vel_odom_node',
+            name='cmd_vel_odom_node',
+            output='screen',
+            parameters=[*parameters[:-1], {'nav_node_name': _NAV_NODE_NAME}],
+            arguments=['--ros-args', '--log-level', arg('log_level')],
         ))
 
     # Real robot only: Gazebo robot_state_publisher already owns camera_link.
@@ -172,6 +183,10 @@ def generate_launch_description():
             description='Override odom_topic (empty: use YAML)',
         ),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument(
+            'use_cmd_vel_odom', default_value='false',
+            description='Start temporary odometry from the navigation velocity commands',
+        ),
         DeclareLaunchArgument(
             'publish_lidar_tf', default_value='true',
             description='Publish base_link -> lidar_link on the real robot only',
