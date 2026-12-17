@@ -1,7 +1,7 @@
-"""Launch oni_nav_controller on the real robot.
+"""Launch oni_nav_controller on the real robot or with Gazebo.
 
-The simulator (omni_sim_nav_test) includes this same file, so parameters tuned
-there carry over. Parameters are applied in order, later entries win:
+Set sim:=true (or ONI_NAV_SIM=true) to select the Gazebo defaults.
+Parameters are applied in order, later entries win:
 
   1. params_file           shared tuning (config/nav_controller.yaml)
   2. override_params_file  robot- or simulator-specific YAML (optional)
@@ -17,7 +17,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration
 from launch_ros.actions import Node
 
 # oni_msgs/msg/SystemState
@@ -47,14 +47,18 @@ def _launch_setup(context, *args, **kwargs):
 
     params_file = arg('params_file')
     override_params_file = arg('override_params_file')
-    for path in filter(None, (params_file, override_params_file)):
+    sim = _is_true(arg('sim'))
+    use_sim_time = _is_true(arg('use_sim_time'))
+    parameters = [params_file]
+    if not override_params_file and sim:
+        sim_share = get_package_share_directory('omni_sim_nav_test')
+        override_params_file = os.path.join(sim_share, 'config', 'nav_controller_sim.yaml')
+    if override_params_file:
+        parameters.append(override_params_file)
+    for path in parameters:
         if not os.path.isfile(path):
             raise RuntimeError(f'parameter file not found: {path}')
 
-    parameters = [params_file]
-    if override_params_file:
-        parameters.append(override_params_file)
-    use_sim_time = _is_true(arg('use_sim_time'))
     overrides = {'use_sim_time': use_sim_time}
     for key in ('cmd_vel_topic', 'odom_topic'):
         if arg(key):
@@ -166,13 +170,20 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument(
+            'sim',
+            default_value=EnvironmentVariable('ONI_NAV_SIM', default_value='false'),
+            choices=['true', 'false'],
+            description='Use Gazebo defaults for use_sim_time and override_params_file',
+        ),
+        DeclareLaunchArgument(
             'params_file',
             default_value=os.path.join(pkg_share, 'config', 'nav_controller.yaml'),
             description='Shared parameter YAML (tuned in simulation)',
         ),
         DeclareLaunchArgument(
             'override_params_file', default_value='',
-            description='Robot- or simulator-specific YAML applied on top of params_file',
+            description='Robot- or simulator-specific YAML applied on top of params_file '
+                        '(empty with sim:=true: use omni_sim_nav_test Gazebo YAML)',
         ),
         DeclareLaunchArgument(
             'cmd_vel_topic', default_value='',
@@ -182,7 +193,7 @@ def generate_launch_description():
             'odom_topic', default_value='',
             description='Override odom_topic (empty: use YAML)',
         ),
-        DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument('use_sim_time', default_value=LaunchConfiguration('sim')),
         DeclareLaunchArgument(
             'use_cmd_vel_odom', default_value='false',
             description='Start temporary odometry from the navigation velocity commands',

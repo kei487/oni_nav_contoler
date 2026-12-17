@@ -1,18 +1,23 @@
 #include "oni_nav_controller/nav_controller_node.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
+#include "geometry_msgs/msg/point.hpp"
 #include "sensor_msgs/point_cloud2_iterator.hpp"
 #include "tf2/LinearMath/Quaternion.h"
 #include "tf2/LinearMath/Transform.h"
 #include "tf2/exceptions.h"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2/time.h"
+#include "visualization_msgs/msg/marker.hpp"
 
 using namespace std::chrono_literals;
 
@@ -21,6 +26,20 @@ namespace oni_nav_controller
 
 namespace
 {
+
+const std::vector<std::string> kLidarSelfFilterParameters{
+  "lidar_self_filter_radius",
+  "lidar_self_filter_min_z",
+  "lidar_self_filter_max_z",
+  "lidar_self_filter_prisms",
+  "lidar_self_filter_boxes",
+};
+
+bool is_lidar_self_filter_parameter(const std::string & name)
+{
+  return std::find(kLidarSelfFilterParameters.begin(), kLidarSelfFilterParameters.end(), name) !=
+         kLidarSelfFilterParameters.end();
+}
 
 struct ParsedSystemStateMode
 {
@@ -60,6 +79,10 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   bbox_topic_ = declare_parameter<std::string>("bbox_topic", "/perception/bbox");
   imu_topic_ = declare_parameter<std::string>("imu_topic", "/livox/imu");
   lidar_topic_ = declare_parameter<std::string>("lidar_topic", "/livox/lidar");
+  const auto lidar_obstacles_topic = declare_parameter<std::string>(
+    "lidar_obstacles_topic", "/nav/lidar_obstacles");
+  const auto lidar_filter_markers_topic = declare_parameter<std::string>(
+    "lidar_self_filter_markers_topic", "/nav/lidar_self_filter_markers");
   odom_topic_ = declare_parameter<std::string>("odom_topic", "/odom");
   system_state_topic_ = declare_parameter<std::string>("system_state_topic", "/system/state");
   use_external_system_state_ = declare_parameter<bool>("use_external_system_state", false);
@@ -118,12 +141,25 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   target_localizer_ = TargetLocalizer(target_params, failsafe_params);
   bbox_timeout_ms_ = declare_parameter<double>("bbox_timeout_ms", 500.0);
   lidar_timeout_ms_ = declare_parameter<double>("lidar_timeout_ms", 500.0);
+  const LidarSelfFilter filter_defaults;
+  declare_parameter("lidar_self_filter_radius", filter_defaults.radius);
+  declare_parameter("lidar_self_filter_min_z", filter_defaults.min_z);
+  declare_parameter("lidar_self_filter_max_z", filter_defaults.max_z);
+  declare_parameter("lidar_self_filter_prisms", std::vector<double>{});
+  declare_parameter("lidar_self_filter_boxes", std::vector<double>{});
+  const auto lidar_filter = load_lidar_self_filter();
+  lidar_filter_param_callback_ = add_on_set_parameters_callback(
+    std::bind(&NavControllerNode::validate_lidar_self_filter, this, std::placeholders::_1));
   hand_distance_m_ = declare_parameter<double>("hand_distance_m", 1.0);
   hand_pulse_ms_ = declare_parameter<double>("hand_pulse_ms", 500.0);
 
   MotionControllerParams motion_params;
   motion_params.decel_rate = declare_parameter<double>("decel_rate", 2.0);
   motion_params.reacquire_spin_rate = declare_parameter<double>("reacquire_spin_rate", 0.3);
+  motion_params.reacquire_spin_duration_s = declare_parameter<double>(
+    "reacquire_spin_duration_s", motion_params.reacquire_spin_duration_s);
+  motion_params.reacquire_pause_duration_s = declare_parameter<double>(
+    "reacquire_pause_duration_s", motion_params.reacquire_pause_duration_s);
   motion_controller_ = MotionController(motion_params);
 
 #if ONI_NAV_WITH_ACADOS
@@ -208,6 +244,17 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   target_lost_pub_ = create_publisher<std_msgs::msg::Bool>(target_lost_topic_, 10);
   hand_pub_ = create_publisher<std_msgs::msg::Bool>(hand_topic_, 10);
   debug_pub_ = create_publisher<oni_msgs::msg::NavDebug>(debug_topic_, 10);
+  lidar_obstacles_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
+    lidar_obstacles_topic, rclcpp::SensorDataQoS());
+  if (std::string(lidar_obstacles_pub_->get_topic_name()) == lidar_sub_->get_topic_name()) {
+    throw std::invalid_argument("lidar_obstacles_topic must differ from the LiDAR input");
+  }
+  lidar_filter_markers_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+    lidar_filter_markers_topic, rclcpp::QoS(1).transient_local());
+  parameter_event_sub_ = create_subscription<rcl_interfaces::msg::ParameterEvent>(
+    "/parameter_events", rclcpp::ParameterEventsQoS(),
+    std::bind(&NavControllerNode::on_parameter_event, this, std::placeholders::_1));
+  publish_lidar_self_filter_markers(lidar_filter);
   publish_hand(false);
 
   const auto period = std::chrono::duration<double>(1.0 / control_rate_hz_);
@@ -248,11 +295,19 @@ void NavControllerNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg)
   has_imu_ = true;
 }
 
-void NavControllerNode::on_point_cloud(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
+void NavControllerNode::on_point_cloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg)
 {
-  latest_lidar_ = msg;
   last_lidar_time_ = now();
   has_lidar_ = true;
+
+  auto points = extract_lidar_points_base(*msg);
+  if (!points) {
+    latest_lidar_points_.clear();
+    return;
+  }
+
+  publish_lidar_obstacles(msg->header.stamp, *points);
+  latest_lidar_points_ = std::move(*points);
 }
 
 void NavControllerNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg)
@@ -311,10 +366,10 @@ void NavControllerNode::control_loop()
       return (current_time - stamp).seconds() * 1000.0;
     };
 
-  std::vector<Eigen::Vector3d> lidar_points;
-  if (has_lidar_ && latest_lidar_ && age_ms(last_lidar_time_) <= lidar_timeout_ms_) {
-    lidar_points = extract_lidar_points_base(*latest_lidar_);
-  } else if (has_lidar_) {
+  const bool lidar_fresh = has_lidar_ && age_ms(last_lidar_time_) <= lidar_timeout_ms_;
+  const std::vector<Eigen::Vector3d> no_lidar_points;
+  const auto & lidar_points = lidar_fresh ? latest_lidar_points_ : no_lidar_points;
+  if (has_lidar_ && !lidar_fresh) {
     RCLCPP_WARN_THROTTLE(
       get_logger(), *get_clock(), 5000,
       "No LiDAR data for over %.0f ms: obstacle avoidance and Phase B are off",
@@ -322,7 +377,7 @@ void NavControllerNode::control_loop()
   }
 
   // The detector publishes every frame (lost=true when it sees nothing), so
-  // silence means it is down: neither chasing nor the search spin is safe.
+  // silence means it is down: both chasing and searching must stop.
   const bool bbox_fresh =
     has_bbox_ && latest_bbox_ && age_ms(last_bbox_time_) <= bbox_timeout_ms_;
   const bool perception_down = !bbox_fresh;
@@ -380,7 +435,8 @@ void NavControllerNode::control_loop()
     nmpc_solver_.set_target(target_localizer_.get_target());
     nmpc_solver_.set_obstacles(lidar_points);
     nmpc_solver_.set_initial_state(x_body);
-    if (nmpc_solver_.solve()) {
+    const bool solved = nmpc_solver_.solve();
+    if (solved) {
       desired = nmpc_solver_.get_first_velocity();
       debug_cost = nmpc_solver_.last_cost();
     } else {
@@ -389,12 +445,10 @@ void NavControllerNode::control_loop()
         "NMPC solve failed (acados status %d): decelerating", nmpc_solver_.last_status());
     }
   }
-#else
-  (void)lidar_points;
 #endif
 
   // Fully lost while CHASE is held from outside (pinned or external): start the
-  // search spin in this cycle. Auto mode already switches /system/state to LOST.
+  // search pattern in this cycle. Auto mode already switches /system/state to LOST.
   uint8_t motion_state = system_state_;
   if (target_localizer_.should_stop() &&
     motion_state == oni_msgs::msg::SystemState::CHASE)
@@ -481,11 +535,145 @@ BBoxInput NavControllerNode::bbox_from_msg(const oni_msgs::msg::BBox & bbox) con
   return input;
 }
 
-std::vector<Eigen::Vector3d> NavControllerNode::extract_lidar_points_base(
+LidarSelfFilter NavControllerNode::load_lidar_self_filter(
+  const std::vector<rclcpp::Parameter> & updates) const
+{
+  auto parameters = get_parameters(kLidarSelfFilterParameters);
+  for (auto & parameter : parameters) {
+    const auto update = std::find_if(
+      updates.rbegin(), updates.rend(), [&parameter](const rclcpp::Parameter & value) {
+        return value.get_name() == parameter.get_name();
+      });
+    if (update != updates.rend()) {
+      parameter = *update;
+    }
+  }
+
+  LidarSelfFilter filter{
+    parameters[0].as_double(),
+    parameters[1].as_double(),
+    parameters[2].as_double(),
+    LidarSelfFilter::parse_prisms(parameters[3].as_double_array()),
+    LidarSelfFilter::parse_boxes(parameters[4].as_double_array()),
+  };
+  if (!filter.valid()) {
+    throw std::invalid_argument(
+      "LiDAR self-filter requires a finite, nonnegative radius and finite ordered z bounds");
+  }
+  return filter;
+}
+
+rcl_interfaces::msg::SetParametersResult NavControllerNode::validate_lidar_self_filter(
+  const std::vector<rclcpp::Parameter> & updates) const
+{
+  rcl_interfaces::msg::SetParametersResult result;
+  result.successful = true;
+  const bool changes_filter = std::any_of(updates.begin(), updates.end(), [](const auto & update) {
+    return is_lidar_self_filter_parameter(update.get_name());
+  });
+  if (changes_filter) {
+    // The LiDAR callback reads the committed parameters after all callbacks accept them.
+    try {
+      load_lidar_self_filter(updates);
+    } catch (const std::exception & error) {
+      result.successful = false;
+      result.reason = error.what();
+    }
+  }
+  return result;
+}
+
+void NavControllerNode::on_parameter_event(const rcl_interfaces::msg::ParameterEvent & event)
+{
+  if (event.node == get_fully_qualified_name() && std::any_of(
+      event.changed_parameters.begin(), event.changed_parameters.end(), [](const auto & parameter) {
+        return is_lidar_self_filter_parameter(parameter.name);
+      }))
+  {
+    publish_lidar_self_filter_markers(load_lidar_self_filter());
+  }
+}
+
+void NavControllerNode::publish_lidar_self_filter_markers(const LidarSelfFilter & filter)
+{
+  using Marker = visualization_msgs::msg::Marker;
+  visualization_msgs::msg::MarkerArray array;
+  // Each message replaces the full display, including shapes removed from the parameters.
+  auto & clear = array.markers.emplace_back();
+  clear.header.frame_id = base_frame_;
+  clear.action = Marker::DELETEALL;
+
+  const auto add_marker = [this, &array](const char * ns, int32_t id, int32_t type) -> Marker & {
+      auto & marker = array.markers.emplace_back();
+      marker.header.frame_id = base_frame_;
+      marker.ns = ns;
+      marker.id = id;
+      marker.type = type;
+      marker.action = Marker::ADD;
+      marker.pose.orientation.w = 1.0;
+      marker.frame_locked = true;
+      return marker;
+    };
+
+  if (filter.radius > 0.0) {
+    auto & cylinder = add_marker("cylinder", 0, Marker::CYLINDER);
+    const double height = filter.max_z - filter.min_z;
+    cylinder.pose.position.z = filter.min_z + height / 2.0;
+    cylinder.scale.x = cylinder.scale.y = 2.0 * filter.radius;
+    // A zero-height filter still excludes points on its plane. Show it as a thin disk.
+    cylinder.scale.z = height > 0.0 ? height : 0.001;
+    cylinder.color.b = 1.0f;
+    cylinder.color.a = 0.3f;
+  }
+
+  for (size_t i = 0; i < filter.prisms.size(); ++i) {
+    const auto & prism = filter.prisms[i];
+    auto & marker = add_marker("prisms", static_cast<int32_t>(i), Marker::LINE_LIST);
+    marker.scale.x = 0.01;
+    marker.color.r = 1.0f;
+    marker.color.g = 0.7f;
+    marker.color.a = 1.0f;
+    const auto corner = [](const Eigen::Vector2d & xy, double z) {
+        geometry_msgs::msg::Point point;
+        point.x = xy.x();
+        point.y = xy.y();
+        point.z = z;
+        return point;
+      };
+    marker.points.reserve(6 * prism.base.size());
+    for (size_t j = 0; j < prism.base.size(); ++j) {
+      const auto & a = prism.base[j];
+      const auto & b = prism.base[(j + 1) % prism.base.size()];
+      const auto bottom = corner(a, 0.0);
+      const auto top = corner(a, prism.height);
+      marker.points.insert(marker.points.end(), {
+        bottom, corner(b, 0.0), top, corner(b, prism.height), bottom, top});
+    }
+  }
+
+  for (size_t i = 0; i < filter.boxes.size(); ++i) {
+    const auto & box = filter.boxes[i];
+    auto & marker = add_marker("boxes", static_cast<int32_t>(i), Marker::CUBE);
+    const Eigen::Vector3d size = box.max - box.min;
+    const Eigen::Vector3d center = box.min + size / 2.0;
+    marker.pose.position.x = center.x();
+    marker.pose.position.y = center.y();
+    marker.pose.position.z = center.z();
+    marker.scale.x = size.x();
+    marker.scale.y = size.y();
+    marker.scale.z = size.z();
+    marker.color.g = 1.0f;
+    marker.color.a = 0.3f;
+  }
+
+  lidar_filter_markers_pub_->publish(array);
+}
+
+std::optional<std::vector<Eigen::Vector3d>> NavControllerNode::extract_lidar_points_base(
   const sensor_msgs::msg::PointCloud2 & cloud)
 {
   std::vector<Eigen::Vector3d> points;
-  if (cloud.width * cloud.height == 0) {
+  if (cloud.width == 0 || cloud.height == 0) {
     return points;
   }
 
@@ -509,23 +697,51 @@ std::vector<Eigen::Vector3d> NavControllerNode::extract_lidar_points_base(
     RCLCPP_WARN_THROTTLE(
       get_logger(), *get_clock(), 2000,
       "LiDAR TF lookup failed: %s", ex.what());
-    return points;
+    return std::nullopt;
   }
 
   sensor_msgs::PointCloud2ConstIterator<float> iter_x(cloud, "x");
   sensor_msgs::PointCloud2ConstIterator<float> iter_y(cloud, "y");
   sensor_msgs::PointCloud2ConstIterator<float> iter_z(cloud, "z");
 
+  const auto filter = load_lidar_self_filter();
   points.reserve(cloud.width * cloud.height);
   for (; iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z) {
-    if (!std::isfinite(*iter_x) || !std::isfinite(*iter_y) || !std::isfinite(*iter_z)) {
-      continue;
+    const auto point_base = filter.point_in_base(
+      Eigen::Vector3d(*iter_x, *iter_y, *iter_z), source_to_base);
+    if (point_base) {
+      points.push_back(*point_base);
     }
-    const Eigen::Vector3d point_source(*iter_x, *iter_y, *iter_z);
-    points.push_back(source_to_base * point_source);
   }
 
   return points;
+}
+
+void NavControllerNode::publish_lidar_obstacles(
+  const builtin_interfaces::msg::Time & stamp, const std::vector<Eigen::Vector3d> & points)
+{
+  sensor_msgs::msg::PointCloud2 cloud;
+  cloud.header.stamp = stamp;
+  cloud.header.frame_id = base_frame_;
+  cloud.height = 1;
+  cloud.is_dense = true;
+  sensor_msgs::PointCloud2Modifier modifier(cloud);
+  modifier.setPointCloud2FieldsByString(1, "xyz");
+  modifier.resize(points.size());
+  if (!points.empty()) {
+    sensor_msgs::PointCloud2Iterator<float> x(cloud, "x");
+    sensor_msgs::PointCloud2Iterator<float> y(cloud, "y");
+    sensor_msgs::PointCloud2Iterator<float> z(cloud, "z");
+    for (const auto & point : points) {
+      *x = static_cast<float>(point.x());
+      *y = static_cast<float>(point.y());
+      *z = static_cast<float>(point.z());
+      ++x;
+      ++y;
+      ++z;
+    }
+  }
+  lidar_obstacles_pub_->publish(cloud);
 }
 
 CameraTransform NavControllerNode::lookup_camera_transform()

@@ -39,7 +39,7 @@ Velocity3 MotionController::compute(
     return last_cmd_;
   }
 
-  // Must precede LOST: the search spin is pointless when detections stopped.
+  // Detector failure takes precedence over the LOST search pattern.
   if (emergency_stop) {
     status_ = NavStatus::DECEL;
     decelerate(max_delta);
@@ -47,11 +47,7 @@ Velocity3 MotionController::compute(
   }
 
   if (system_state == kSystemLost) {
-    status_ = NavStatus::REACQUIRE;
-    last_cmd_.vx = approach_zero(last_cmd_.vx, max_delta);
-    last_cmd_.vy = approach_zero(last_cmd_.vy, max_delta);
-    last_cmd_.omega = params_.reacquire_spin_rate;
-    return last_cmd_;
+    return search(max_delta, dt);
   }
 
   if (system_state == kSystemChase) {
@@ -67,6 +63,36 @@ Velocity3 MotionController::compute(
 
   status_ = NavStatus::IDLE;
   last_cmd_ = {0.0, 0.0, 0.0};
+  return last_cmd_;
+}
+
+Velocity3 MotionController::search(double max_delta, double dt)
+{
+  if (status_ != NavStatus::REACQUIRE) {
+    search_phase_ = SearchPhase::BRAKING;
+    search_phase_elapsed_ = 0.0;
+  }
+  status_ = NavStatus::REACQUIRE;
+
+  if (search_phase_ == SearchPhase::BRAKING) {
+    decelerate(max_delta);
+    if (last_cmd_.vx != 0.0 || last_cmd_.vy != 0.0) {
+      return last_cmd_;
+    }
+    search_phase_ = SearchPhase::TURNING;
+  } else {
+    // dt measures how long the previous command has been active.
+    search_phase_elapsed_ += dt;
+    const double duration = search_phase_ == SearchPhase::TURNING ?
+      params_.reacquire_spin_duration_s : params_.reacquire_pause_duration_s;
+    if (search_phase_elapsed_ >= duration) {
+      search_phase_ = search_phase_ == SearchPhase::TURNING ?
+        SearchPhase::PAUSING : SearchPhase::TURNING;
+      search_phase_elapsed_ = 0.0;
+    }
+  }
+
+  last_cmd_.omega = search_phase_ == SearchPhase::TURNING ? params_.reacquire_spin_rate : 0.0;
   return last_cmd_;
 }
 

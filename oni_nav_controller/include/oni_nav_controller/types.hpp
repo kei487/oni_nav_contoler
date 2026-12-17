@@ -134,6 +134,8 @@ struct MotionControllerParams
 {
   double decel_rate{2.0};
   double reacquire_spin_rate{0.3};
+  double reacquire_spin_duration_s{0.6};
+  double reacquire_pause_duration_s{1.5};
 };
 
 }  // namespace oni_nav_controller

@@ -43,14 +43,58 @@ TEST(MotionControllerTest, EmergencyStopDecelerates)
   EXPECT_EQ(controller.status(), NavStatus::DECEL);
 }
 
-TEST(MotionControllerTest, LostStateSpinsInPlace)
+TEST(MotionControllerTest, LostStateAlternatesTurningAndStationaryPauses)
 {
   MotionControllerParams params;
-  params.reacquire_spin_rate = 0.3;
+  params.reacquire_spin_rate = 0.5;
+  params.reacquire_spin_duration_s = 0.5;
+  params.reacquire_pause_duration_s = 0.75;
   MotionController controller(params);
-  const auto cmd = controller.compute(Velocity3{}, 2, false, 0.05);
-  EXPECT_DOUBLE_EQ(cmd.omega, 0.3);
-  EXPECT_EQ(controller.status(), NavStatus::REACQUIRE);
+
+  for (const double expected_omega : {0.5, 0.5, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0}) {
+    const auto cmd = controller.compute(std::nullopt, 2, false, 0.25);
+    EXPECT_DOUBLE_EQ(cmd.vx, 0.0);
+    EXPECT_DOUBLE_EQ(cmd.vy, 0.0);
+    EXPECT_DOUBLE_EQ(cmd.omega, expected_omega);
+    EXPECT_EQ(controller.status(), NavStatus::REACQUIRE);
+  }
+}
+
+TEST(MotionControllerTest, LostStateBrakesBeforeTurningInPlace)
+{
+  MotionControllerParams params;
+  params.decel_rate = 2.0;
+  MotionController controller(params);
+
+  controller.compute(Velocity3{0.75, -0.5, 0.0}, 1, false, 0.25);
+  const auto braking = controller.compute(std::nullopt, 2, false, 0.25);
+  EXPECT_DOUBLE_EQ(braking.vx, 0.25);
+  EXPECT_DOUBLE_EQ(braking.vy, 0.0);
+  EXPECT_DOUBLE_EQ(braking.omega, 0.0);
+
+  const auto turning = controller.compute(std::nullopt, 2, false, 0.25);
+  EXPECT_DOUBLE_EQ(turning.vx, 0.0);
+  EXPECT_DOUBLE_EQ(turning.vy, 0.0);
+  EXPECT_DOUBLE_EQ(turning.omega, params.reacquire_spin_rate);
+}
+
+TEST(MotionControllerTest, ReacquisitionInterruptsPauseAndNextSearchStartsWithTurn)
+{
+  MotionControllerParams params;
+  params.reacquire_spin_duration_s = 0.25;
+  MotionController controller(params);
+
+  controller.compute(std::nullopt, 2, false, 0.25);
+  const auto paused = controller.compute(std::nullopt, 2, false, 0.25);
+  ASSERT_DOUBLE_EQ(paused.omega, 0.0);
+
+  const auto chase = controller.compute(Velocity3{0.25, 0.0, -0.5}, 1, false, 0.25);
+  EXPECT_EQ(controller.status(), NavStatus::CHASE);
+  EXPECT_DOUBLE_EQ(chase.vx, 0.25);
+  EXPECT_DOUBLE_EQ(chase.omega, -0.5);
+
+  const auto turning = controller.compute(std::nullopt, 2, false, 0.25);
+  EXPECT_DOUBLE_EQ(turning.omega, params.reacquire_spin_rate);
 }
 
 TEST(MotionControllerTest, EmergencyStopOverridesLostSearch)

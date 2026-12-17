@@ -6,11 +6,13 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
+find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
@@ -32,6 +34,7 @@ else()
 endif()
 
 set(ONI_NAV_CORE_SOURCES
+  src/lidar_point_filter.cpp
   src/state_estimator.cpp
   src/phase_fsm.cpp
   src/failsafe.cpp
@@ -74,11 +77,13 @@ target_include_directories(nav_controller_node PUBLIC
 )
 
 ament_target_dependencies(nav_controller_node
+  rcl_interfaces
   rclcpp
   geometry_msgs
   sensor_msgs
   nav_msgs
   std_msgs
+  visualization_msgs
   tf2
   tf2_ros
   tf2_geometry_msgs
@@ -135,6 +140,12 @@ if(BUILD_TESTING)
     TARGET test_cmd_vel_odom
     ARGS "executable:=$<TARGET_FILE:cmd_vel_odom_node>"
   )
+  add_launch_test(test/test_lidar_obstacles.py
+    RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
+    ENV ROS_LOCALHOST_ONLY=1
+    TARGET test_lidar_obstacles
+    ARGS "executable:=$<TARGET_FILE:nav_controller_node>"
+  )
 
   ament_add_gtest(test_state_estimator test/test_state_estimator.cpp)
   target_link_libraries(test_state_estimator oni_nav_core)
@@ -147,6 +158,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_obstacle_model test/test_obstacle_model.cpp)
   target_link_libraries(test_obstacle_model oni_nav_core)
+
+  ament_add_gtest(test_lidar_point_filter test/test_lidar_point_filter.cpp)
+  target_link_libraries(test_lidar_point_filter oni_nav_core)
 
   ament_add_gtest(test_motion_controller test/test_motion_controller.cpp)
   target_link_libraries(test_motion_controller oni_nav_core)

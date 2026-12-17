@@ -11,6 +11,7 @@
 #include "oni_msgs/msg/b_box.hpp"
 #include "oni_msgs/msg/nav_debug.hpp"
 #include "oni_msgs/msg/system_state.hpp"
+#include "oni_nav_controller/lidar_point_filter.hpp"
 #include "oni_nav_controller/motion_controller.hpp"
 #include "oni_nav_controller/state_estimator.hpp"
 #include "oni_nav_controller/system_state_machine.hpp"
@@ -19,12 +20,15 @@
 #if ONI_NAV_WITH_ACADOS
 #include "oni_nav_controller/nmpc_solver.hpp"
 #endif
+#include "rcl_interfaces/msg/parameter_event.hpp"
+#include "rcl_interfaces/msg/set_parameters_result.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
+#include "visualization_msgs/msg/marker_array.hpp"
 
 namespace oni_nav_controller
 {
@@ -37,7 +41,7 @@ public:
 private:
   void on_bbox(const oni_msgs::msg::BBox::SharedPtr msg);
   void on_imu(const sensor_msgs::msg::Imu::SharedPtr msg);
-  void on_point_cloud(const sensor_msgs::msg::PointCloud2::SharedPtr msg);
+  void on_point_cloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
   void on_odom(const nav_msgs::msg::Odometry::SharedPtr msg);
   void on_system_state(const oni_msgs::msg::SystemState::SharedPtr msg);
   void control_loop();
@@ -52,8 +56,16 @@ private:
   ImuSample imu_from_msg(const sensor_msgs::msg::Imu & imu) const;
   Velocity3 velocity_from_odom(const nav_msgs::msg::Odometry & odom) const;
   BBoxInput bbox_from_msg(const oni_msgs::msg::BBox & bbox) const;
-  std::vector<Eigen::Vector3d> extract_lidar_points_base(
+  LidarSelfFilter load_lidar_self_filter(
+    const std::vector<rclcpp::Parameter> & updates = {}) const;
+  rcl_interfaces::msg::SetParametersResult validate_lidar_self_filter(
+    const std::vector<rclcpp::Parameter> & updates) const;
+  void on_parameter_event(const rcl_interfaces::msg::ParameterEvent & event);
+  void publish_lidar_self_filter_markers(const LidarSelfFilter & filter);
+  std::optional<std::vector<Eigen::Vector3d>> extract_lidar_points_base(
     const sensor_msgs::msg::PointCloud2 & cloud);
+  void publish_lidar_obstacles(
+    const builtin_interfaces::msg::Time & stamp, const std::vector<Eigen::Vector3d> & points);
   CameraTransform lookup_camera_transform();
 
   // Parameters
@@ -71,6 +83,7 @@ private:
   std::string camera_frame_{"camera_optical_frame"};
   double bbox_timeout_ms_{500.0};
   double lidar_timeout_ms_{500.0};
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr lidar_filter_param_callback_;
   double hand_distance_m_{1.0};
   double hand_pulse_ms_{500.0};
 
@@ -80,6 +93,7 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr lidar_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<oni_msgs::msg::SystemState>::SharedPtr system_state_sub_;
+  rclcpp::Subscription<rcl_interfaces::msg::ParameterEvent>::SharedPtr parameter_event_sub_;
 
   // Publishers
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_;
@@ -87,6 +101,8 @@ private:
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr hand_pub_;
   rclcpp::Publisher<oni_msgs::msg::NavDebug>::SharedPtr debug_pub_;
   rclcpp::Publisher<oni_msgs::msg::SystemState>::SharedPtr system_state_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr lidar_obstacles_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr lidar_filter_markers_pub_;
   bool hand_armed_{true};
   double hand_true_remaining_s_{0.0};
 
@@ -108,7 +124,7 @@ private:
 
   oni_msgs::msg::BBox::SharedPtr latest_bbox_;
   sensor_msgs::msg::Imu::SharedPtr latest_imu_;
-  sensor_msgs::msg::PointCloud2::SharedPtr latest_lidar_;
+  std::vector<Eigen::Vector3d> latest_lidar_points_;
   nav_msgs::msg::Odometry::SharedPtr latest_odom_;
   rclcpp::Time last_bbox_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_lidar_time_{0, 0, RCL_ROS_TIME};
@@ -121,8 +137,8 @@ private:
   bool target_lost_latched_{false};
 #if ONI_NAV_WITH_ACADOS
   NmpcSolver nmpc_solver_;
-  bool nmpc_enabled_{false};
 #endif
+  bool nmpc_enabled_{false};
   rclcpp::Time last_control_time_{0, 0, RCL_ROS_TIME};
 };
 

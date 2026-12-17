@@ -27,12 +27,17 @@ public:
   const Velocity3 & last_command() const;
 
 private:
+  enum class SearchPhase {BRAKING, TURNING, PAUSING};
+
   static double approach_zero(double value, double max_delta);
   void decelerate(double max_delta);
+  Velocity3 search(double max_delta, double dt);
 
   MotionControllerParams params_;
   Velocity3 last_cmd_;
   NavStatus status_{NavStatus::IDLE};
+  SearchPhase search_phase_{SearchPhase::BRAKING};
+  double search_phase_elapsed_{0.0};
 };
 
 }  // namespace oni_nav_controller

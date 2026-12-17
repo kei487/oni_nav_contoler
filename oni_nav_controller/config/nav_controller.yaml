@@ -1,10 +1,8 @@
 # Shared parameters for the real robot and the simulator.
 #
 # nav_controller.launch.py loads this file first and then an optional
-# override_params_file. Keep behavior tuning here so the simulator
-# (omni_sim_nav_test/config/nav_controller_sim.yaml) and the robot run the same
-# values; put only hardware differences (topics, frames, camera, K_calib) in the
-# override file.
+# override_params_file. Keep behavior tuning here and use the override file
+# for hardware differences (topics, frames, camera, K_calib, LiDAR self-filter).
 nav_controller_node:
   ros__parameters:
     control_rate_hz: 20.0
@@ -13,6 +11,7 @@ nav_controller_node:
     bbox_topic: "/perception/bbox"
     imu_topic: "/livox/imu"
     lidar_topic: "/livox/lidar"
+    lidar_obstacles_topic: "/nav/lidar_obstacles"  # cloud after LiDAR self-filtering
     odom_topic: "/odom"
     system_state_topic: "/system/state"
     # auto: this node publishes /system/state.
@@ -41,7 +40,7 @@ nav_controller_node:
     # Target localization
     # Phase A distance = K_calib / bbox_h, i.e. K_calib = fy * target_height,
     # fy = (image_height / 2) / tan(camera_v_fov / 2)
-    K_calib: 200.0
+    K_calib: 1160.0
     # Phase B (LiDAR) when bbox_h >= h_thresh + h_hysteresis, back below h_thresh - h_hysteresis
     h_thresh: 120.0
     h_hysteresis: 15.0
@@ -71,14 +70,26 @@ nav_controller_node:
     # target can then drift out of the camera view.
     heading_weight: 100.0
 
-    # Obstacle avoidance on LiDAR points (base_link). Soft barrier cost uses
+    # LiDAR self-filter for target localization and obstacle avoidance.
+    # The cylinder is centered at the base_frame origin. Set its radius to 0.0 to disable it.
+    # lidar_self_filter_radius: 0.35  # [m], from the robot's wheel layout and LiDAR returns
+    # lidar_self_filter_min_z: 0.0    # [m]
+    # lidar_self_filter_max_z: 0.74   # [m]
+
+    # Optional volumes in base_frame [m]. Append one group per volume to the same array.
+    # Prism: x1, y1, x2, y2, x3, y3, x4, y4, height. Vertices follow the perimeter, z = 0..height.
+    lidar_self_filter_prisms: [-0.25, 0.37, -0.25, -0.37, 0.235, -0.15, 0.235, 0.15, 0.74]
+    # Box: x1, y1, z1, x2, y2, z2. Corners are diagonally opposite.
+    lidar_self_filter_boxes: [-0.3, -1.1, 0.84, 1.1, 1.1, 0.6]
+
+    # Obstacle avoidance on LiDAR points (base_frame). Soft barrier cost uses
     # obstacle_weight; Acados also applies a soft distance keep-out constraint
     # (high slack penalty) at d_safe around each active obstacle slot.
     d_safe: 0.55                 # robot center to obstacle point [m], includes the robot radius
     obstacle_weight: 300.0
-    obstacle_min_height: 0.05    # base_link z band of points that count as obstacles [m]
-    obstacle_max_height: 1.5
-    obstacle_min_range: 0.12     # footprint self-filter [m]; keep near-field obstacle points outside it
+    obstacle_min_height: 0.05    # base_frame z band of points that count as obstacles [m]
+    obstacle_max_height: 0.75
+    obstacle_min_range: 0.13     # footprint self-filter [m]; keep near-field obstacle points outside it
     obstacle_max_range: 3.0      # [m]
     target_exclude_radius: 0.5   # points this close to the target are the target itself [m]
 
@@ -89,7 +100,9 @@ nav_controller_node:
     bbox_timeout_ms: 500.0
     # Older LiDAR data is dropped (no obstacle avoidance, no Phase B).
     lidar_timeout_ms: 500.0
-    reacquire_spin_rate: 0.8
+    reacquire_spin_rate: 0.5
+    reacquire_spin_duration_s: 0.6
+    reacquire_pause_duration_s: 1.5
     decel_rate: 2.0
     # Rising edge when the tracked target first comes within this range while chasing;
     # publishes true on hand_topic, then false after hand_pulse_ms. Re-arms above 1.1x.

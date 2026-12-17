@@ -26,7 +26,7 @@ def generate_launch_description():
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 os.path.join(pkg_share, 'launch', 'nav_controller.launch.py')),
-            launch_arguments={'use_external_system_state': 'true'}.items(),
+            launch_arguments={'sim': 'false', 'use_external_system_state': 'true'}.items(),
         ),
         Node(
             package='oni_nav_controller',

@@ -25,7 +25,7 @@
 |---------------|------|------------------------------|
 | `IDLE`（起動直後の既定） | 速度 0 | `IDLE` (0) |
 | `CHASE` | NMPC の出力で追従。ロスト中は自動で `LOST` と同じ探索旋回に切り替え、再捕捉したら追従に戻る | `CHASE` (1) / `REACQUIRE` (3) |
-| `LOST` | 並進を `decel_rate` で減速しながら、その場で `reacquire_spin_rate` [rad/s] で左回りに旋回 | `REACQUIRE` (3) |
+| `LOST` | 並進を `decel_rate` で減速停止し、その場で短い左旋回と停止を繰り返す | `REACQUIRE` (3) |
 | `STOP` | `decel_rate` で減速して停止 | `STOPPED` (4) |
 
 既定の `system_state_mode: auto` では、外部の状態ノードは不要です。
@@ -134,12 +134,13 @@ NavControllerNode started at 20.0 Hz (NMPC enabled, cmd_vel: /cmd_vel, odom: /od
 
 | 引数 | 既定値 | 説明 |
 |------|--------|------|
+| `sim` | `ONI_NAV_SIM`（未設定の場合は `false`） | `true` で Gazebo 用の上書き YAML とシミュレーション時刻を既定にする |
 | `params_file` | `share/oni_nav_controller/config/nav_controller.yaml` | 共通パラメータ |
-| `override_params_file` | （空） | ロボットやシミュレータ固有の上書き YAML |
+| `override_params_file` | （空） | ロボットやシミュレータ固有の上書き YAML。空で `sim:=true` の場合は `omni_sim_nav_test` の Gazebo 用 YAML |
 | `cmd_vel_topic` | （空 = YAML の値） | 出力トピックを上書き |
 | `odom_topic` | （空 = YAML の値） | オドメトリのトピックを上書き |
 | `use_cmd_vel_odom` | `false` | `true` で速度指令を積分する暫定オドメトリノードも起動 |
-| `use_sim_time` | `false` | シミュレーション時刻を使う |
+| `use_sim_time` | `sim` の値 | シミュレーション時刻を使う |
 | `publish_lidar_tf` | `true` | 実機で `base_link` → `lidar_link` を配信。URDF 等で配信済みなら `false` |
 | `publish_camera_tf` | `true` | `base_link` → `camera_link` → `camera_optical_frame` を publish（`use_sim_time:=true` のときは出さない） |
 | `camera_xyz` | `0 0 0.64` | `base_link` → `camera_link` の並進 [m]（空白区切り） |
@@ -167,7 +168,7 @@ NavControllerNode started at 20.0 Hz (NMPC enabled, cmd_vel: /cmd_vel, odom: /od
    ```
 3. [実機カメラの校正](#実機カメラの校正)を行います。`idle` は出力が常に 0 なので、推定値だけを確認できます。ターゲットを前方や左右に置き、`ros2 topic echo /nav/debug` の `p_target` が実際の位置と合っているかを見てください。`p_target` は `base_link` 座標 [m] で、x が前方、**y が左を正**とします。距離がずれる場合は `K_calib` を校正します。
 4. 校正後は停止状態のナビを終了して起動し直します。引数なしの `auto` では、人物トラッカが対象を追跡する（`/perception/bbox` の `lost: false`）まで `IDLE` のまま動きません。登録されたら `CHASE` になり追従します。車輪を浮かせて向きを見るときは `system_state:=chase` で状態を固定できます。
-5. 周囲の安全を確保して実走します。見失うと `LOST` でその場旋回し、再捕捉で追従に戻ります。
+5. 周囲の安全を確保して実走します。見失うと `LOST` でその場旋回と停止を繰り返し、再捕捉で追従に戻ります。
 
 `system_state:=chase` は、対象が写っていなくてもロスト判定のあと探索旋回に入ります。すぐに止められる状態で実行してください。引数なしの `auto` は、一度追跡してから見失うまで旋回しません。
 
@@ -196,7 +197,17 @@ ros2 launch oni_nav_controller nav_controller.launch.py use_cmd_vel_odom:=true
 
 ### シミュレータ（Gazebo）
 
-`omni_sim` リポジトリの `omni_sim_nav_test` パッケージは、この `nav_controller.launch.py` を `override_params_file:=nav_controller_sim.yaml use_sim_time:=true` で起動します。
+両方の端末でワークスペースの環境を読み込み、ナビと Gazebo をそれぞれ起動できます。
+
+```bash
+# 端末 1
+ros2 launch oni_nav_controller nav_controller.launch.py sim:=true
+
+# 端末 2
+ros2 launch omni_sim_nav_test nav_sim_test.launch.py launch_nav_controller:=false
+```
+
+`sim:=true` で、Gazebo の時刻と `omni_sim_nav_test/config/nav_controller_sim.yaml` が適用されます。端末 1 で `export ONI_NAV_SIM=true` を実行すれば、起動時の `sim:=true` は省略できます。まとめて起動する場合は次のコマンドを使います。
 
 ```bash
 ros2 launch omni_sim_nav_test nav_sim_test.launch.py        # Gazebo GUI + 逃げる赤い円柱
@@ -220,7 +231,7 @@ config/nav_controller.yaml（共通。シミュで調整済み）
  └─ + 実機用の上書き YAML（例: ~/robot_nav.yaml）            → 実機
 ```
 
-- **挙動の調整値は共通 YAML に置きます**（探索旋回、ロスト判定、減速、EKF ノイズ、クラスタリングなど）。シミュで調整した値が、そのまま実機でも使われます。たとえば探索旋回の `reacquire_spin_rate: 0.8` はシミュで決めた値で、0.3 では探索が遅すぎました。
+- **挙動の調整値は共通 YAML に置きます**（探索旋回、ロスト判定、減速、EKF ノイズ、クラスタリングなど）。シミュと実機には同じ設定が適用されます。探索時は `reacquire_spin_rate`（0.5 rad/s）で `reacquire_spin_duration_s`（0.6 秒）だけ左旋回し、`reacquire_pause_duration_s`（1.5 秒）の間は速度指令をゼロにします。
 - **上書き YAML には、ハードウェアで決まる値だけを書きます**（トピック名、フレーム名、カメラ、`K_calib` など）。シミュ用の上書き YAML は、Gazebo のカメラ（1920×1080、HFOV 120°）と高さ 1.0 m の円柱に合わせた値なので、実機には流用できません。
 - 型が double のパラメータは、YAML でも `300.0` のように小数で書いてください。整数で書くと型エラーになり、ノードが起動しません。
 
@@ -270,6 +281,8 @@ ros2 launch oni_nav_controller nav_controller.launch.py system_state:=idle \
 |-----------|--------|
 | `cmd_vel_topic` / `odom_topic` | 足回りのコントローラに合わせます。`cmd_vel` は `geometry_msgs/Twist` で、x 前方・y 左・反時計回りを正とします |
 | `lidar_topic` / `imu_topic` | livox_ros_driver2 の出力に合わせます。点群は PointCloud2 で出力する設定（`xfer_format: 0` または `2`）にしてください |
+| `lidar_self_filter_radius` / `lidar_self_filter_min_z` / `lidar_self_filter_max_z` | `base_frame` 原点を中心とする円柱の自己除外範囲 [m]。共通 YAML は半径 0.35、z は 0.0〜0.55。Gazebo・headless 用 YAML では半径 0.0 で円柱を無効にします |
+| `lidar_self_filter_prisms` / `lidar_self_filter_boxes` | `base_frame` 基準の四角柱・直方体の自己除外範囲 [m] |
 | `base_frame` / `camera_frame` | TF 上のフレーム名 |
 | `image_width` / `image_height` / `camera_h_fov` / `camera_v_fov` | BBox を検出している画像の解像度と画角 [rad] |
 | `K_calib` | フェーズ A の距離 = `K_calib / h`（h は BBox の高さ [px]）。理論値は `K_calib = f_y × ターゲットの高さ [m]`、`f_y = (image_height / 2) / tan(camera_v_fov / 2)` です。実測で合わせる場合は、距離 d [m] で測った BBox の高さ h [px] から `K_calib = h × d` とします |
@@ -277,6 +290,34 @@ ros2 launch oni_nav_controller nav_controller.launch.py system_state:=idle \
 | `dbscan_eps` / `dbscan_min_pts` / `leg_cluster_*` | フェーズ B で人（脚）として採用するクラスタの条件 |
 
 - ターゲットが画像の上下にはみ出す距離では BBox の高さが頭打ちになり、距離を実際より遠く見積もります。
+
+### LiDAR 自己除外の調整
+
+座標は `base_frame`（既定は `base_link`）基準のメートルです。円柱、四角柱、直方体のいずれかに入る点を、人物位置推定と障害物回避の両方の入力から除外します。
+
+- `lidar_self_filter_prisms` は四角柱ごとに `[x1, y1, x2, y2, x3, y3, x4, y4, height]` を並べます。底面の4頂点は外周順に並べ、高さは `z=0` からの正の値を指定します。
+- `lidar_self_filter_boxes` は直方体ごとに `[x1, y1, z1, x2, y2, z2]` を並べます。軸に平行な直方体の対角にある2点を指定します。
+- 複数の形状を指定するときは、同じ配列の末尾に次の形状の座標を並べます。ROS 2 の浮動小数点配列として扱えるよう、整数値も `0.0` のように記述してください。
+
+円柱の設定と四角柱・直方体の記入例は [nav_controller.yaml](oni_nav_controller/config/nav_controller.yaml) にあります。起動中の調整には `ros2 param set` を使えます。
+
+```bash
+ros2 param set /nav_controller_node lidar_self_filter_prisms '[-0.30, -0.25, 0.25, -0.25, 0.25, 0.25, -0.30, 0.25, 0.30]'
+ros2 param set /nav_controller_node lidar_self_filter_boxes '[-0.15, 0.35, 0.72, -0.07, 0.50, 0.80]'
+# 直方体の設定をすべて解除（Humble で空の浮動小数点配列を渡す）
+ros2 service call /nav_controller_node/set_parameters rcl_interfaces/srv/SetParameters \
+  '{parameters: [{name: lidar_self_filter_boxes, value: {type: 8, double_array_value: []}}]}'
+```
+
+LiDAR ドライバーを起動し、ナビゲーションを `IDLE` で起動すると、カメラ・IMU・オドメトリの入力なしで調整できます。実機の launch は既定で `base_link` → `lidar_link` の静的 TF を配信します。点群の `frame_id` が異なる場合は、そのフレームから `base_frame` への TF を用意してください。
+
+```bash
+ros2 launch oni_nav_controller nav_controller.launch.py sim:=false system_state:=idle publish_camera_tf:=false
+```
+
+RViz では Fixed Frame を `base_frame`（既定は `base_link`）に設定し、`PointCloud2` 表示に `/nav/lidar_obstacles` を追加して Reliability Policy を `Best Effort` にします。トピックには LiDAR の受信ごとに、自己除外後の XYZ 座標が入力と同じタイムスタンプで配信されます。この点群が NMPC の障害物選別に使われます。パラメータの変更は次に受信する点群に反映されます。出力トピック名は起動時に `lidar_obstacles_topic` で指定できます。調整した値は `nav_controller.yaml` に保存します。
+
+除外範囲を重ねるには、同じ RViz に `MarkerArray` 表示を追加し、Topic を `/nav/lidar_self_filter_markers`、Reliability Policy を `Reliable`、Durability Policy を `Transient Local` に設定します。円柱は青、四角柱はオレンジの輪郭、直方体は緑で表示されます。表示は起動時の設定を読み込み、パラメータを変更すると LiDAR の入力を待たずに更新されます。円柱の半径を `0.0` にするか、四角柱・直方体の配列から形状を削除すると、該当の表示も消えます。
 
 ### NMPC の上限・重み・障害物
 
@@ -332,6 +373,8 @@ cd ~/oni_ws && colcon build --symlink-install --packages-select oni_nav_controll
 | 出力 | `target_lost_topic` | `/nav/target_lost` | `std_msgs/Bool` | RELIABLE, depth 10 |
 | 出力 | `hand_topic` | `/hand` | `std_msgs/Bool` | RELIABLE, depth 10 |
 | 出力 | `debug_topic` | `/nav/debug` | `oni_msgs/NavDebug` | RELIABLE, depth 10 |
+| 出力 | `lidar_obstacles_topic` | `/nav/lidar_obstacles` | `sensor_msgs/PointCloud2` | SensorData |
+| 出力 | `lidar_self_filter_markers_topic` | `/nav/lidar_self_filter_markers` | `visualization_msgs/MarkerArray` | RELIABLE、TRANSIENT_LOCAL、depth 1 |
 
 - SensorData（BEST_EFFORT）の購読は、RELIABLE と BEST_EFFORT のどちらの publisher からも受信できます。
 - RELIABLE で publish している `cmd_vel` は、どちらの QoS の subscriber にも届きます。
@@ -377,7 +420,7 @@ ros2 param get /nav_controller_node reacquire_spin_rate
 
 ## 既知の制限
 
-- 探索はその場での左回りの旋回だけです。
+- 探索はその場での左旋回と停止を繰り返します。
 - LiDAR の TF は点群のタイムスタンプで検索し、最大 0.1 s 待ちます。
 - 実機での NMPC の重みと EKF ノイズは未調整です。
 

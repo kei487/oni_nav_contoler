@@ -91,6 +91,8 @@
 | `/nav/target_lost` | `std_msgs/Bool` | `true`: ターゲット完全ロスト通知 |
 | `/hand` | `std_msgs/Bool` | 接近時の短い True パルス（後述） |
 | `/nav/debug` | `oni_msgs/NavDebug` | デバッグ・可視化用 |
+| `/nav/lidar_obstacles` | `sensor_msgs/PointCloud2` | LiDAR 受信時に配信する自己除外後の XYZ 点群（`base_frame`、入力と同じタイムスタンプ） |
+| `/nav/lidar_self_filter_markers` | `visualization_msgs/MarkerArray` | `base_frame` 基準の自己除外範囲。起動時と自己除外パラメータ変更時に配信 |
 
 #### `oni_msgs/NavDebug`
 
@@ -119,6 +121,7 @@
 ### 3.1 周期
 
 - タイマー周期: `control_rate_hz`（デフォルト 20 Hz）
+- LiDAR の受信処理で TF 変換と自己除外を行って点群をパブリッシュする。制御ループはタイムアウト内の最新の処理済み点群を使う。
 - 各周期で以下を順に実行:
   1. EKF `predict`（IMU）/ `update`（オドメトリ）
   2. ターゲット座標更新（BBox + LiDAR + TF）
@@ -133,7 +136,7 @@
 |---------------|------|
 | `IDLE` | 速度ゼロ（起動直後の既定） |
 | `CHASE` | NMPC 出力を使用（ターゲット有効時）。ターゲット完全ロスト中（7.1）は `LOST` と同じ再探索旋回に切り替え、再捕捉で追従に戻る |
-| `LOST` | 並進を `decel_rate` で減速しつつ、原地で `reacquire_spin_rate` の左旋回 |
+| `LOST` | 並進を `decel_rate` で減速停止し、その場で短い左旋回と停止を繰り返す |
 | `STOP` | 段階的減速して停止 |
 
 ターゲット完全ロスト中は NMPC を停止し、`nav_status` は `REACQUIRE` となる。`system_state_mode` で `CHASE` を固定しているとき、および外部 publisher が `CHASE` のままのときは、状態遷移を待たずに旋回探索を始める。`auto` では同じタイミングで `/system/state` も `LOST` になる。
@@ -301,7 +304,7 @@ Hessian は EXACT。障害物コストが非凸なので正則化は MIRROR。�
 
 **動作**:
 
-- NMPC を停止し、並進を `decel_rate` で減速しながら `reacquire_spin_rate` で原地旋回（3.2）
+- NMPC を停止し、並進を `decel_rate` で減速停止する。その後、`reacquire_spin_rate` で `reacquire_spin_duration_s` の間だけ原地旋回し、`reacquire_pause_duration_s` の間は並進と旋回の指令をゼロにする。再捕捉までこの周期を繰り返す（3.2）。
 - `/nav/target_lost` に `true` を publish
 - 再捕捉時に `false` を publish
 
@@ -354,7 +357,9 @@ LiDAR が `lidar_timeout_ms` 以上途切れた場合は障害物回避とフェ
 | フェイルセーフ | `target_lost_timeout_ms` | 300.0 | ロスト判定 [ms] |
 | フェイルセーフ | `bbox_timeout_ms` | 500.0 | BBox 無通信で緊急停止 [ms] |
 | フェイルセーフ | `lidar_timeout_ms` | 500.0 | LiDAR 無通信で障害物/フェーズ B 無効 [ms] |
-| フェイルセーフ | `reacquire_spin_rate` | 0.8 | 再探索旋回 [rad/s]（シミュで調整） |
+| フェイルセーフ | `reacquire_spin_rate` | 0.5 | 再探索旋回 [rad/s] |
+| フェイルセーフ | `reacquire_spin_duration_s` | 0.6 | 1 回の再探索旋回時間 [s] |
+| フェイルセーフ | `reacquire_pause_duration_s` | 1.5 | 旋回間の停止時間 [s] |
 | フェイルセーフ | `decel_rate` | 2.0 | 減速度 [m/s²] |
 | ハンド | `hand_distance_m` | 1.0 | `/hand` パルス開始距離 [m] |
 | ハンド | `hand_pulse_ms` | 500.0 | `/hand=true` の持続時間 [ms] |
@@ -490,7 +495,7 @@ oni_nav_contoler/             # ワークスペースルート
 - カメラ向きは `heading_weight` による機体方位コストで実現（画像空間コストは未実装）
 - `deps/` はリポジトリ外管理（`.gitignore`）。クローン後は Acados のビルドが必要
 - IMU は TF 変換せず `base_link` の値として扱う
-- 再探索は原地の左旋回のみ
+- 再探索では原地での左旋回と停止を繰り返す
 
 ---
 
