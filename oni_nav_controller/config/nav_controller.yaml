@@ -93,6 +93,33 @@ nav_controller_node:
     obstacle_max_range: 3.0      # [m]
     target_exclude_radius: 0.5   # points this close to the target are the target itself [m]
 
+    # Velocity guard: a hard limit on the final command, after NMPC and the
+    # motion controller. NMPC keeps obstacles only as soft costs and ignores
+    # points around the target, so on the real robot it drove into a wall and
+    # into the tracked person (2026-12-20). The guard uses every self-filtered
+    # LiDAR point, the target's included, and only removes velocity toward
+    # nearby points; motion along or away from them stays. Distances are
+    # horizontal, from the base_frame origin (the body edge is about 0.33 m).
+    guard_enabled: true
+    guard_slow_radius: 0.6       # an obstacle this close caps the speed below [m]
+    guard_slow_speed: 0.3        # translation cap near obstacles [m/s]
+    guard_slow_omega: 0.3        # yaw-rate cap near obstacles [rad/s]
+    guard_slow_hold_s: 0.5       # the caps stay this long after the last close obstacle [s]
+    # No velocity toward obstacles within guard_stop_radius; farther out, the
+    # speed toward an obstacle is limited so the robot can still stop there
+    # (braking at guard_brake_decel after guard_latency_s). With 0.6 m the robot
+    # cannot pass gaps narrower than about 1.2 m; 0.45 m lets it, with less margin.
+    guard_stop_radius: 0.6       # [m]
+    guard_brake_decel: 1.5       # [m/s^2], below a_max
+    guard_latency_s: 0.15        # one LiDAR scan (0.1 s) plus one control cycle [s]
+    # Points used. The nearest guard_min_points - 1 points of each 10-degree
+    # sector are dropped as noise (single stray returns near the body).
+    guard_min_points: 2
+    guard_min_height: 0.05       # [m], above the floor returns (about -0.03)
+    guard_max_height: 1.5        # [m], above the camera (about 1.06 m on the real robot)
+    guard_min_range: 0.13        # closer points are inside the robot [m]
+    cmd_vel_raw_topic: "/nav/cmd_vel_raw"  # the command before the guard, for logging
+
     # Failsafe / search
     target_lost_timeout_ms: 300.0
     # The detector must publish every frame (lost=true when it sees nothing);

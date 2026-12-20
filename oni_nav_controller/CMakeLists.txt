@@ -42,6 +42,7 @@ set(ONI_NAV_CORE_SOURCES
   src/obstacle_model.cpp
   src/motion_controller.cpp
   src/system_state_machine.cpp
+  src/velocity_guard.cpp
 )
 
 if(ONI_NAV_WITH_ACADOS)
@@ -167,6 +168,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_system_state_machine test/test_system_state_machine.cpp)
   target_link_libraries(test_system_state_machine oni_nav_core)
+
+  ament_add_gtest(test_velocity_guard test/test_velocity_guard.cpp)
+  target_link_libraries(test_velocity_guard oni_nav_core)
 
   if(ONI_NAV_WITH_ACADOS)
     ament_add_gtest(test_nmpc_solver test/test_nmpc_solver.cpp

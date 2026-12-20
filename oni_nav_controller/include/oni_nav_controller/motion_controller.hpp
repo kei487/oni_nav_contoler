@@ -26,6 +26,10 @@ public:
   NavStatus status() const;
   const Velocity3 & last_command() const;
 
+  // The command actually sent after a later limit (VelocityGuard). Deceleration
+  // and the search braking then start from it, not from the unlimited command.
+  void set_last_command(const Velocity3 & sent);
+
 private:
   enum class SearchPhase {BRAKING, TURNING, PAUSING};
 
