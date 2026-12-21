@@ -139,7 +139,7 @@
 |---------------|------|
 | `IDLE` | 速度ゼロ（起動直後の既定） |
 | `CHASE` | NMPC 出力を使用（ターゲット有効時）。ターゲット完全ロスト中（7.1）は `LOST` と同じ再探索旋回に切り替え、再捕捉で追従に戻る |
-| `LOST` | 並進を `decel_rate` で減速停止し、その場で短い左旋回と停止を繰り返す |
+| `LOST` | 並進を `decel_rate` で減速停止し、最後に見えた側へその場で 60° 旋回して 1.5 秒停止する動作を繰り返す |
 | `STOP` | 段階的減速して停止 |
 
 ターゲット完全ロスト中は NMPC を停止し、`nav_status` は `REACQUIRE` となる。`system_state_mode` で `CHASE` を固定しているとき、および外部 publisher が `CHASE` のままのときは、状態遷移を待たずに旋回探索を始める。`auto` では同じタイミングで `/system/state` も `LOST` になる。
@@ -307,7 +307,8 @@ Hessian は EXACT。障害物コストが非凸なので正則化は MIRROR。�
 
 **動作**:
 
-- NMPC を停止し、並進を `decel_rate` で減速停止する。その後、`reacquire_spin_rate` で `reacquire_spin_duration_s` の間だけ原地旋回し、`reacquire_pause_duration_s` の間は並進と旋回の指令をゼロにする。再捕捉までこの周期を繰り返す（3.2）。
+- NMPC を停止し、並進を `decel_rate` で減速停止する。最後の有効な BBox が画面右なら右、左なら左に `omega_max` を指令する。画面中央や有効な BBox の履歴がない場合は左とする。オドメトリのヨー角で 60° に達したら、`reacquire_pause_duration_s`（既定 1.5 秒）の間は並進と旋回の指令をゼロにする。再捕捉まで同じ方向で繰り返す。
+- オドメトリが未受信、無効、または 500 ms を超えて途切れた間は、速度ガード適用後の角速度指令から旋回角を推定する。
 - `/nav/target_lost` に `true` を publish
 - 再捕捉時に `false` を publish
 
@@ -377,7 +378,8 @@ v_\text{allow}(d) = a\left(-t + \sqrt{t^2 + 2\max(0,\ d - d_\text{stop})/a}\righ
 | NMPC | `horizon_N` | 20（生成固定） | 予測ホライゾン。YAML と不一致なら WARN |
 | NMPC | `dt` | 0.05（生成固定） | 離散化時間 [s] |
 | NMPC | `v_max` | 1.0 | 合成速度上限 [m/s]（起動時に反映） |
-| NMPC | `omega_max` / `a_max` / `alpha_max` | 2.0 / 2.0 / 4.0 | 角速度・加速度上限（起動時に反映） |
+| NMPC・再探索 | `omega_max` | 2.0 | 角速度上限と再探索時の旋回速度 [rad/s] |
+| NMPC | `a_max` / `alpha_max` | 2.0 / 4.0 | 並進加速度・角加速度上限（起動時に反映） |
 | NMPC | `d_safe` | 0.4 | 障害物安全距離 [m] |
 | NMPC | `obstacle_weight` | 50.0 | 障害物バリア重み（0 で無効） |
 | NMPC | `heading_weight` | 100.0 | 向き合わせコストの重み |
@@ -385,8 +387,6 @@ v_\text{allow}(d) = a\left(-t + \sqrt{t^2 + 2\max(0,\ d - d_\text{stop})/a}\righ
 | フェイルセーフ | `target_lost_timeout_ms` | 300.0 | ロスト判定 [ms] |
 | フェイルセーフ | `bbox_timeout_ms` | 500.0 | BBox 無通信で緊急停止 [ms] |
 | フェイルセーフ | `lidar_timeout_ms` | 500.0 | LiDAR 無通信で障害物/フェーズ B 無効 [ms] |
-| フェイルセーフ | `reacquire_spin_rate` | 0.5 | 再探索旋回 [rad/s] |
-| フェイルセーフ | `reacquire_spin_duration_s` | 0.6 | 1 回の再探索旋回時間 [s] |
 | フェイルセーフ | `reacquire_pause_duration_s` | 1.5 | 旋回間の停止時間 [s] |
 | フェイルセーフ | `decel_rate` | 2.0 | 減速度 [m/s²] |
 | 安全装置 | `guard_enabled` | true | false で無効（起動時に WARN） |
@@ -532,7 +532,6 @@ oni_nav_contoler/             # ワークスペースルート
 - カメラ向きは `heading_weight` による機体方位コストで実現（画像空間コストは未実装）
 - `deps/` はリポジトリ外管理（`.gitignore`）。クローン後は Acados のビルドが必要
 - IMU は TF 変換せず `base_link` の値として扱う
-- 再探索では原地での左旋回と停止を繰り返す
 - 安全装置（7.5）は幅約 1.2 m 未満の通路を通さない。LiDAR が見えない所（機体のすぐ近くの高さ約 0.15 m 未満）や、LiDAR が途切れたときには効かない
 - NMPC はターゲットの位置そのものへ向かう（手前で止まる距離がない）。人に近づきすぎないのは安全装置による
 

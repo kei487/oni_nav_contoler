@@ -4,9 +4,9 @@
 import math
 
 import rclpy
-from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
+from rclpy.node import Node
 from sensor_msgs.msg import Imu
 from oni_msgs.msg import BBox, SystemState
 
@@ -21,13 +21,18 @@ class MockNavInputs(Node):
         self.odom_pub = self.create_publisher(Odometry, '/odom', 10)
         self.imu_pub = self.create_publisher(Imu, '/livox/imu', 10)
         self.state_pub = self.create_publisher(SystemState, '/system/state', 10)
+        self.cmd_sub = self.create_subscription(Twist, '/cmd_vel', self.on_cmd_vel, 10)
 
-        self.t = 0.0
+        self.yaw = 0.0
+        self.omega = 0.0
         self.timer = self.create_timer(0.05, self.publish_all)
         self.get_logger().info(f'MockNavInputs started (mode={self.mode})')
 
+    def on_cmd_vel(self, msg):
+        self.omega = msg.angular.z
+
     def publish_all(self):
-        self.t += 0.05
+        self.yaw += self.omega * self.timer.timer_period_ns * 1e-9
         stamp = self.get_clock().now().to_msg()
 
         bbox = BBox()
@@ -44,13 +49,15 @@ class MockNavInputs(Node):
         odom.child_frame_id = 'base_link'
         odom.pose.pose.position.x = 0.0
         odom.pose.pose.position.y = 0.0
-        odom.pose.pose.orientation.w = 1.0
+        odom.pose.pose.orientation.z = math.sin(self.yaw / 2.0)
+        odom.pose.pose.orientation.w = math.cos(self.yaw / 2.0)
         odom.twist.twist.linear.x = 0.0
+        odom.twist.twist.angular.z = self.omega
         self.odom_pub.publish(odom)
 
         imu = Imu()
         imu.header.stamp = stamp
-        imu.angular_velocity.z = 0.0
+        imu.angular_velocity.z = self.omega
         imu.linear_acceleration.x = 0.0
         self.imu_pub.publish(imu)
 

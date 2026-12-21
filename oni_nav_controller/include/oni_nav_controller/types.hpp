@@ -133,8 +133,7 @@ enum class NavStatus : uint8_t
 struct MotionControllerParams
 {
   double decel_rate{2.0};
-  double reacquire_spin_rate{0.3};
-  double reacquire_spin_duration_s{0.6};
+  double omega_max{NmpcParams{}.omega_max};
   double reacquire_pause_duration_s{1.5};
 };
 

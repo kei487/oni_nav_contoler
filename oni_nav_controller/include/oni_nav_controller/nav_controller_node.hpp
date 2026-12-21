@@ -87,6 +87,7 @@ private:
   std::string camera_frame_{"camera_optical_frame"};
   double bbox_timeout_ms_{500.0};
   double lidar_timeout_ms_{500.0};
+  double image_center_u_{0.0};
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr lidar_filter_param_callback_;
   double hand_distance_m_{1.0};
   double hand_pulse_ms_{500.0};
@@ -122,6 +123,7 @@ private:
   bool has_imu_{false};
   bool has_lidar_{false};
   bool has_odom_{false};
+  bool target_was_on_right_{false};
   bool use_external_system_state_{false};
   bool system_state_pinned_{false};
   uint8_t system_state_{oni_msgs::msg::SystemState::IDLE};
@@ -133,6 +135,7 @@ private:
   nav_msgs::msg::Odometry::SharedPtr latest_odom_;
   rclcpp::Time last_bbox_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_lidar_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_odom_time_{0, 0, RCL_ROS_TIME};
 
   uint64_t control_loop_count_{0};
 

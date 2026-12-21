@@ -63,7 +63,7 @@ nav_controller_node:
     # Applied at startup. v_max limits the combined speed sqrt(vx^2 + vy^2);
     # a_max applies to each axis.
     v_max: 10.0           # [m/s]
-    omega_max: 2.0       # [rad/s]
+    omega_max: 2.0       # [rad/s], also the search turn rate before the velocity guard
     a_max: 2.0           # [m/s^2]
     alpha_max: 4.0       # [rad/s^2]
     # Turns the camera toward the target; 0 leaves the heading free, and the
@@ -127,8 +127,6 @@ nav_controller_node:
     bbox_timeout_ms: 500.0
     # Older LiDAR data is dropped (no obstacle avoidance, no Phase B).
     lidar_timeout_ms: 500.0
-    reacquire_spin_rate: 0.5
-    reacquire_spin_duration_s: 0.6
     reacquire_pause_duration_s: 1.5
     decel_rate: 2.0
     # Rising edge when the tracked target first comes within this range while chasing;

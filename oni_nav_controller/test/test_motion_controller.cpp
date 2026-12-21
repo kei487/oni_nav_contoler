@@ -43,21 +43,61 @@ TEST(MotionControllerTest, EmergencyStopDecelerates)
   EXPECT_EQ(controller.status(), NavStatus::DECEL);
 }
 
-TEST(MotionControllerTest, LostStateAlternatesTurningAndStationaryPauses)
+TEST(MotionControllerTest, LostStateTurnsSixtyDegreesThenPausesForOneAndAHalfSeconds)
 {
   MotionControllerParams params;
-  params.reacquire_spin_rate = 0.5;
-  params.reacquire_spin_duration_s = 0.5;
-  params.reacquire_pause_duration_s = 0.75;
-  MotionController controller(params);
+  params.omega_max = 2.5;
+  constexpr double dt = 0.05;
 
-  for (const double expected_omega : {0.5, 0.5, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0}) {
-    const auto cmd = controller.compute(std::nullopt, 2, false, 0.25);
-    EXPECT_DOUBLE_EQ(cmd.vx, 0.0);
-    EXPECT_DOUBLE_EQ(cmd.vy, 0.0);
-    EXPECT_DOUBLE_EQ(cmd.omega, expected_omega);
-    EXPECT_EQ(controller.status(), NavStatus::REACQUIRE);
+  for (const bool target_was_on_right : {false, true}) {
+    SCOPED_TRACE(target_was_on_right);
+    MotionController controller(params);
+    const double direction = target_was_on_right ? -1.0 : 1.0;
+    double yaw = direction * 3.0;
+    auto step = [&] {
+        return controller.compute(std::nullopt, 2, false, dt, target_was_on_right, yaw);
+      };
+    EXPECT_DOUBLE_EQ(step().omega, direction * params.omega_max);
+
+    for (int turn = 0; turn < 2; ++turn) {
+      // Odometry crosses +/-pi in the first turn. At 55 degrees, the robot
+      // is still turning even though the nominal 60-degree time has passed.
+      for (int i = 0; i < 11; ++i) {
+        yaw = std::remainder(yaw + direction * 5.0 * M_PI / 180.0, 2.0 * M_PI);
+        const auto cmd = step();
+        EXPECT_DOUBLE_EQ(cmd.vx, 0.0);
+        EXPECT_DOUBLE_EQ(cmd.vy, 0.0);
+        EXPECT_DOUBLE_EQ(cmd.omega, direction * params.omega_max);
+        EXPECT_EQ(controller.status(), NavStatus::REACQUIRE);
+      }
+      yaw = std::remainder(yaw + direction * 5.0 * M_PI / 180.0, 2.0 * M_PI);
+      EXPECT_DOUBLE_EQ(step().omega, 0.0);
+      for (int i = 1; i < 30; ++i) {
+        const auto paused = step();
+        EXPECT_DOUBLE_EQ(paused.vx, 0.0);
+        EXPECT_DOUBLE_EQ(paused.vy, 0.0);
+        EXPECT_DOUBLE_EQ(paused.omega, 0.0);
+      }
+      EXPECT_DOUBLE_EQ(step().omega, direction * params.omega_max);
+    }
   }
+}
+
+TEST(MotionControllerTest, LostStateWithoutOdometryCountsTheLimitedCommand)
+{
+  MotionController controller;
+  constexpr double dt = 0.25;
+  const auto first_turn = controller.compute(std::nullopt, 2, false, dt, true);
+  EXPECT_DOUBLE_EQ(first_turn.omega, -MotionControllerParams{}.omega_max);
+
+  for (int i = 0; i < 13; ++i) {
+    controller.set_last_command({0.0, 0.0, -0.3});
+    // Keep turning right even if the input direction changes during the search.
+    const auto turning = controller.compute(std::nullopt, 2, false, dt, false);
+    EXPECT_DOUBLE_EQ(turning.omega, first_turn.omega);
+  }
+  controller.set_last_command({0.0, 0.0, -0.3});
+  EXPECT_DOUBLE_EQ(controller.compute(std::nullopt, 2, false, dt).omega, 0.0);
 }
 
 TEST(MotionControllerTest, LostStateBrakesBeforeTurningInPlace)
@@ -75,17 +115,16 @@ TEST(MotionControllerTest, LostStateBrakesBeforeTurningInPlace)
   const auto turning = controller.compute(std::nullopt, 2, false, 0.25);
   EXPECT_DOUBLE_EQ(turning.vx, 0.0);
   EXPECT_DOUBLE_EQ(turning.vy, 0.0);
-  EXPECT_DOUBLE_EQ(turning.omega, params.reacquire_spin_rate);
+  EXPECT_DOUBLE_EQ(turning.omega, params.omega_max);
 }
 
 TEST(MotionControllerTest, ReacquisitionInterruptsPauseAndNextSearchStartsWithTurn)
 {
   MotionControllerParams params;
-  params.reacquire_spin_duration_s = 0.25;
   MotionController controller(params);
 
-  controller.compute(std::nullopt, 2, false, 0.25);
-  const auto paused = controller.compute(std::nullopt, 2, false, 0.25);
+  controller.compute(std::nullopt, 2, false, 0.25, false, 0.0);
+  const auto paused = controller.compute(std::nullopt, 2, false, 0.25, false, M_PI / 3.0);
   ASSERT_DOUBLE_EQ(paused.omega, 0.0);
 
   const auto chase = controller.compute(Velocity3{0.25, 0.0, -0.5}, 1, false, 0.25);
@@ -93,15 +132,15 @@ TEST(MotionControllerTest, ReacquisitionInterruptsPauseAndNextSearchStartsWithTu
   EXPECT_DOUBLE_EQ(chase.vx, 0.25);
   EXPECT_DOUBLE_EQ(chase.omega, -0.5);
 
-  const auto turning = controller.compute(std::nullopt, 2, false, 0.25);
-  EXPECT_DOUBLE_EQ(turning.omega, params.reacquire_spin_rate);
+  const auto turning = controller.compute(std::nullopt, 2, false, 0.25, true);
+  EXPECT_DOUBLE_EQ(turning.omega, -params.omega_max);
 }
 
 TEST(MotionControllerTest, EmergencyStopOverridesLostSearch)
 {
   MotionControllerParams params;
   params.decel_rate = 2.0;
-  params.reacquire_spin_rate = 0.8;
+  params.omega_max = 0.8;
   MotionController controller(params);
 
   controller.compute(std::nullopt, 2, false, 0.05);

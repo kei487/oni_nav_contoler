@@ -26,7 +26,7 @@
 |---------------|------|------------------------------|
 | `IDLE`（起動直後の既定） | 速度 0 | `IDLE` (0) |
 | `CHASE` | NMPC の出力で追従。ロスト中は自動で `LOST` と同じ探索旋回に切り替え、再捕捉したら追従に戻る | `CHASE` (1) / `REACQUIRE` (3) |
-| `LOST` | 並進を `decel_rate` で減速停止し、その場で短い左旋回と停止を繰り返す | `REACQUIRE` (3) |
+| `LOST` | 並進を `decel_rate` で減速停止し、最後に見えた側へその場で 60° 旋回して 1.5 秒停止する動作を繰り返す | `REACQUIRE` (3) |
 | `STOP` | `decel_rate` で減速して停止 | `STOPPED` (4) |
 
 既定の `system_state_mode: auto` では、外部の状態ノードは不要です。
@@ -232,7 +232,7 @@ config/nav_controller.yaml（共通。シミュで調整済み）
  └─ + 実機用の上書き YAML（例: ~/robot_nav.yaml）            → 実機
 ```
 
-- **挙動の調整値は共通 YAML に置きます**（探索旋回、ロスト判定、減速、EKF ノイズ、クラスタリングなど）。シミュと実機には同じ設定が適用されます。探索時は `reacquire_spin_rate`（0.5 rad/s）で `reacquire_spin_duration_s`（0.6 秒）だけ左旋回し、`reacquire_pause_duration_s`（1.5 秒）の間は速度指令をゼロにします。
+- **挙動の調整値は共通 YAML に置きます**（探索旋回、ロスト判定、減速、EKF ノイズ、クラスタリングなど）。最後の有効な BBox が画面右なら右、左なら左に `omega_max` で旋回します。画面中央や有効な BBox の履歴がない場合は左です。オドメトリのヨー角で 60° に達したら速度指令を `reacquire_pause_duration_s`（既定 1.5 秒）だけゼロにします。オドメトリを利用できない間は、速度ガード適用後の角速度指令から旋回角を推定します。
 - **上書き YAML には、ハードウェアで決まる値だけを書きます**（トピック名、フレーム名、カメラ、`K_calib` など）。シミュ用の上書き YAML は、Gazebo のカメラ（1920×1080、HFOV 120°）と高さ 1.0 m の円柱に合わせた値なので、実機には流用できません。
 - 型が double のパラメータは、YAML でも `300.0` のように小数で書いてください。整数で書くと型エラーになり、ノードが起動しません。
 
@@ -431,7 +431,7 @@ base_link → lidar_link
 ros2 topic echo /nav/debug        # phase（0 = A, 1 = B）、nav_status、p_target（base_link [m]）、x_est
 ros2 topic hz /cmd_vel            # 20 Hz
 ros2 topic echo /nav/target_lost
-ros2 param get /nav_controller_node reacquire_spin_rate
+ros2 param get /nav_controller_node omega_max
 ```
 
 | 症状 | 確認すること |
@@ -445,7 +445,6 @@ ros2 param get /nav_controller_node reacquire_spin_rate
 
 ## 既知の制限
 
-- 探索はその場での左旋回と停止を繰り返します。
 - LiDAR の TF は点群のタイムスタンプで検索し、最大 0.1 s 待ちます。
 - 実機での NMPC の重みと EKF ノイズは未調整です。
 - 安全装置は、`guard_stop_radius`（0.6 m）以内に両側から物がある所では前に進めません。幅が約 1.2 m より狭い通路やドアは通れません。

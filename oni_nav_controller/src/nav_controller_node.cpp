@@ -27,6 +27,8 @@ namespace oni_nav_controller
 namespace
 {
 
+constexpr double kSearchOdomTimeoutMs = 500.0;
+
 const std::vector<std::string> kLidarSelfFilterParameters{
   "lidar_self_filter_radius",
   "lidar_self_filter_min_z",
@@ -123,6 +125,7 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   target_params.h_hysteresis = declare_parameter<double>("h_hysteresis", 15.0);
   target_params.K_calib = declare_parameter<double>("K_calib", 200.0);
   target_params.image_width = declare_parameter<double>("image_width", target_params.image_width);
+  image_center_u_ = target_params.image_width * 0.5;
   target_params.image_height = declare_parameter<double>("image_height", target_params.image_height);
   target_params.camera_h_fov = declare_parameter<double>("camera_h_fov", 1.0471975511965976);
   target_params.camera_v_fov = declare_parameter<double>("camera_v_fov", 0.7853981633974483);
@@ -156,9 +159,7 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
 
   MotionControllerParams motion_params;
   motion_params.decel_rate = declare_parameter<double>("decel_rate", 2.0);
-  motion_params.reacquire_spin_rate = declare_parameter<double>("reacquire_spin_rate", 0.3);
-  motion_params.reacquire_spin_duration_s = declare_parameter<double>(
-    "reacquire_spin_duration_s", motion_params.reacquire_spin_duration_s);
+  motion_params.omega_max = declare_parameter<double>("omega_max", motion_params.omega_max);
   motion_params.reacquire_pause_duration_s = declare_parameter<double>(
     "reacquire_pause_duration_s", motion_params.reacquire_pause_duration_s);
   motion_controller_ = MotionController(motion_params);
@@ -211,7 +212,7 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   nmpc_params.horizon_N = declare_parameter<int>("horizon_N", 20);
   nmpc_params.dt = declare_parameter<double>("dt", 0.05);
   nmpc_params.v_max = declare_parameter<double>("v_max", 1.0);
-  nmpc_params.omega_max = declare_parameter<double>("omega_max", 2.0);
+  nmpc_params.omega_max = motion_params.omega_max;
   nmpc_params.a_max = declare_parameter<double>("a_max", 2.0);
   nmpc_params.alpha_max = declare_parameter<double>("alpha_max", 4.0);
   nmpc_params.d_safe = declare_parameter<double>("d_safe", 0.55);
@@ -332,6 +333,9 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
 
 void NavControllerNode::on_bbox(const oni_msgs::msg::BBox::SharedPtr msg)
 {
+  if (!msg->lost && msg->h > 0.0 && std::isfinite(msg->u)) {
+    target_was_on_right_ = msg->u > image_center_u_;
+  }
   latest_bbox_ = msg;
   last_bbox_time_ = now();
   has_bbox_ = true;
@@ -361,6 +365,7 @@ void NavControllerNode::on_point_cloud(const sensor_msgs::msg::PointCloud2::Cons
 void NavControllerNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg)
 {
   latest_odom_ = msg;
+  last_odom_time_ = now();
   has_odom_ = true;
 
   if (!state_estimator_.is_initialized()) {
@@ -504,11 +509,23 @@ void NavControllerNode::control_loop()
     motion_state = oni_msgs::msg::SystemState::LOST;
   }
 
+  std::optional<double> search_yaw;
+  if (motion_state == oni_msgs::msg::SystemState::LOST && has_odom_ &&
+    age_ms(last_odom_time_) <= kSearchOdomTimeoutMs)
+  {
+    const double yaw = state_estimator_.get_state()(THETA);
+    if (std::isfinite(yaw)) {
+      search_yaw = yaw;
+    }
+  }
+
   const auto cmd = motion_controller_.compute(
     desired,
     motion_state,
     perception_down,
-    dt);
+    dt,
+    target_was_on_right_,
+    search_yaw);
 
   // Every self-filtered LiDAR point counts here, the target's included. With
   // stale LiDAR the list is empty and only the slow-mode hold still applies.

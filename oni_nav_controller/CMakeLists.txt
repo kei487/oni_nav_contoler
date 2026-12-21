@@ -147,6 +147,12 @@ if(BUILD_TESTING)
     TARGET test_lidar_obstacles
     ARGS "executable:=$<TARGET_FILE:nav_controller_node>"
   )
+  add_launch_test(test/test_reacquire.py
+    RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
+    ENV ROS_LOCALHOST_ONLY=1
+    TARGET test_reacquire
+    ARGS "executable:=$<TARGET_FILE:nav_controller_node>"
+  )
 
   ament_add_gtest(test_state_estimator test/test_state_estimator.cpp)
   target_link_libraries(test_state_estimator oni_nav_core)

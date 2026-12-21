@@ -320,7 +320,7 @@ S: [1.0, 1.0, 1.0]
 
 # Failsafe
 target_lost_timeout_ms: 300
-reacquire_spin_rate: 0.3
+reacquire_pause_duration_s: 1.5
 ```
 
 ## 9. リスクと対策
