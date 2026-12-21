@@ -2,7 +2,7 @@
 
 | 項目 | 内容 |
 |------|------|
-| ドキュメント版 | 1.4 |
+| ドキュメント版 | 1.5 |
 | 対象ノード | Node 2: Navigation & Control Node |
 | ROS ディストリビューション | Humble |
 | 制御周期 | 20 Hz（50 ms） |
@@ -48,6 +48,7 @@
 | 障害物モデル | `ObstacleModel` | LiDAR 点群から最近傍距離 |
 | NMPC ソルバー | `NmpcSolver` | Acados C API ラッパー |
 | モーション制御 | `MotionController` | 減速・再探索・システム状態に応じた速度整形 |
+| 安全装置（速度ガード） | `VelocityGuard` | 最終指令の制限。近くの LiDAR 点へ向かう速度を削り、近くに物があれば減速（7.5） |
 | システム状態 | `SystemStateMachine` | `/system/state` の決定と publish |
 
 ---
@@ -87,7 +88,8 @@
 
 | トピック（デフォルト） | メッセージ型 | 説明 |
 |------------------------|--------------|------|
-| `/cmd_vel` | `geometry_msgs/Twist` | `linear.x`, `linear.y`, `angular.z` |
+| `/cmd_vel` | `geometry_msgs/Twist` | `linear.x`, `linear.y`, `angular.z`。安全装置（7.5）を通した後の値 |
+| `/nav/cmd_vel_raw` | `geometry_msgs/Twist` | 安全装置で削る前の指令（記録・比較用）。毎周期 `/cmd_vel` と同時に出す |
 | `/nav/target_lost` | `std_msgs/Bool` | `true`: ターゲット完全ロスト通知 |
 | `/hand` | `std_msgs/Bool` | 接近時の短い True パルス（後述） |
 | `/nav/debug` | `oni_msgs/NavDebug` | デバッグ・可視化用 |
@@ -127,8 +129,9 @@
   2. ターゲット座標更新（BBox + LiDAR + TF）
   3. フェイルセーフ判定・`/nav/target_lost` 更新
   4. NMPC 求解（`CHASE` かつターゲット有効時）
-  5. `MotionController` による最終速度整形
-  6. `/cmd_vel`, `/nav/debug` パブリッシュ
+  5. `MotionController` による速度整形
+  6. `VelocityGuard` による制限（7.5）。指令を削ったら、その値を `MotionController` の直前指令に戻す
+  7. `/nav/cmd_vel_raw`（削る前）、`/cmd_vel`（削った後）、`/nav/debug` パブリッシュ
 
 ### 3.2 システム状態と出力の対応
 
@@ -332,6 +335,31 @@ LiDAR が `lidar_timeout_ms` 以上途切れた場合は障害物回避とフェ
 
 初回 BBox 受信前はターゲット処理を行わず、誤ロスト通知を出さない。起動時に `/hand=false` を一度 publish する。
 
+### 7.5 安全装置（速度ガード）
+
+**目的**: NMPC の障害物はソフト制約で、ターゲット周り（`target_exclude_radius`）の点を外し、ターゲット推定が誤ることもある。そのため NMPC だけでは接触を防げない（2026-12-20 の実機試験で、1.0 m/s のまま壁に 2 回、追跡中の人に 1 回当たった）。`MotionController` の出力を、すべての状態で最後に制限する。
+
+**入力**: タイムアウト内の自己除外後の LiDAR 点（`base_frame`）。ターゲットの点も含む。高さ `guard_min_height`〜`guard_max_height`、水平距離 `guard_min_range`〜2.0 m の点を使う。
+
+**ノイズ除け**: 点を機体の周りの 10° ごとの方向に分け、各方向で近い順に `guard_min_points − 1` 点を捨てる。残りの点をすべて障害物とする。
+
+**減速**: 一番近い障害物が `guard_slow_radius` より近いと、並進の合成速度を `guard_slow_speed`、角速度を `guard_slow_omega` までに抑える。最後にそうなってから `guard_slow_hold_s` の間は続ける。
+
+**近づく速度の制限**: 距離 \(d\)、方向 \(\mathbf{n}\)（単位ベクトル）の障害物ごとに
+
+\[
+\mathbf{n}\cdot\mathbf{v} \le v_\text{allow}(d),\quad
+v_\text{allow}(d) = a\left(-t + \sqrt{t^2 + 2\max(0,\ d - d_\text{stop})/a}\right)
+\]
+
+とする（\(a\) = `guard_brake_decel`、\(t\) = `guard_latency_s`、\(d_\text{stop}\) = `guard_stop_radius`）。\(v_\text{allow}\) は、\(t\) 遅れて \(a\) で減速しても \(d_\text{stop}\) で止まれる速さで、\(d \le d_\text{stop}\) では 0。
+
+超えた分を、超過の一番大きい障害物の方向から順に引く（最大 10 回）。引くたびに速さは小さくなるので、減速の上限は保たれる。それでも 1 mm/s より大きい超過が残るとき（両側に障害物がある狭い所）は、並進を 0 にする。旋回は減速の上限だけで制限する。
+
+**出力**: 削る前の指令を `/nav/cmd_vel_raw` に、削った後を `/cmd_vel` に出す。削ったときは、その値を `MotionController` の直前指令にする（見失ったときの減速は実際に送った速度から始まる）。削った周期は INFO ログ（1 秒に 1 回まで）に、一番近い障害物の距離・方位と、削る前後の指令を出す。
+
+**制限**: 両側の `guard_stop_radius` 以内に障害物がある所（幅約 1.2 m 未満）は前に進めない。LiDAR が途切れたときや TF が取れないときは点が 0 になり、減速の保持（`guard_slow_hold_s`）以外は効かない。
+
 ---
 
 ## 8. パラメータ一覧
@@ -361,6 +389,14 @@ LiDAR が `lidar_timeout_ms` 以上途切れた場合は障害物回避とフェ
 | フェイルセーフ | `reacquire_spin_duration_s` | 0.6 | 1 回の再探索旋回時間 [s] |
 | フェイルセーフ | `reacquire_pause_duration_s` | 1.5 | 旋回間の停止時間 [s] |
 | フェイルセーフ | `decel_rate` | 2.0 | 減速度 [m/s²] |
+| 安全装置 | `guard_enabled` | true | false で無効（起動時に WARN） |
+| 安全装置 | `guard_slow_radius` / `guard_slow_speed` / `guard_slow_omega` | 0.6 / 0.3 / 0.3 | この距離 [m] 以内に障害物があると、並進 [m/s]・角速度 [rad/s] をこの値までに抑える |
+| 安全装置 | `guard_slow_hold_s` | 0.5 | 減速を続ける時間 [s] |
+| 安全装置 | `guard_stop_radius` | 0.6 | この距離 [m] 以内の障害物へ向かう速度を 0 にする |
+| 安全装置 | `guard_brake_decel` / `guard_latency_s` | 1.5 / 0.15 | 近づく速度の上限の計算に使う減速度 [m/s²] と遅れ [s] |
+| 安全装置 | `guard_min_points` | 2 | 10° ごとの方向で、近い順に（この値 − 1）点をノイズとして捨てる |
+| 安全装置 | `guard_min_height` / `guard_max_height` / `guard_min_range` | 0.05 / 1.5 / 0.13 | 使う点の高さと、最小の水平距離 [m] |
+| トピック | `cmd_vel_raw_topic` | `/nav/cmd_vel_raw` | 安全装置で削る前の指令。`cmd_vel_topic` と同じ名前にはできない |
 | ハンド | `hand_distance_m` | 1.0 | `/hand` パルス開始距離 [m] |
 | ハンド | `hand_pulse_ms` | 500.0 | `/hand=true` の持続時間 [ms] |
 
@@ -476,6 +512,7 @@ oni_nav_contoler/             # ワークスペースルート
     │   ├── nmpc_solver.hpp
     │   ├── motion_controller.hpp
     │   ├── system_state_machine.hpp
+    │   ├── velocity_guard.hpp
     │   └── types.hpp
     ├── src/
     ├── c_generated_code/       # Acados 生成物
@@ -496,6 +533,8 @@ oni_nav_contoler/             # ワークスペースルート
 - `deps/` はリポジトリ外管理（`.gitignore`）。クローン後は Acados のビルドが必要
 - IMU は TF 変換せず `base_link` の値として扱う
 - 再探索では原地での左旋回と停止を繰り返す
+- 安全装置（7.5）は幅約 1.2 m 未満の通路を通さない。LiDAR が見えない所（機体のすぐ近くの高さ約 0.15 m 未満）や、LiDAR が途切れたときには効かない
+- NMPC はターゲットの位置そのものへ向かう（手前で止まる距離がない）。人に近づきすぎないのは安全装置による
 
 ---
 
@@ -508,3 +547,4 @@ oni_nav_contoler/             # ワークスペースルート
 | 1.2 | 2026-12-15 | 障害物コストをステージ状態の関数に（16 点）、実行時の速度・重み設定、向き合わせ、合成速度制約、BBox/LiDAR 鮮度、CHASE 減速（6 / 7 / 8 / 12） |
 | 1.3 | 2026-12-15 | Phase B の BBox 方位整合チェック（5.2）、接近時 `/hand` パルス（7.3） |
 | 1.4 | 2026-12-15 | `/system/state` を本ノードが publish する（3.3）。外部 publisher は `use_external_system_state` |
+| 1.5 | 2026-12-20 | 安全装置（速度ガード）を追加（1.3 / 2.2 / 3.1 / 7.5 / 8 / 11 / 12）。実機試験で NMPC のまま壁と追跡中の人に当たったため。削る前の指令を `/nav/cmd_vel_raw` に出す |

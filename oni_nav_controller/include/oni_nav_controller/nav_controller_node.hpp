@@ -17,6 +17,7 @@
 #include "oni_nav_controller/system_state_machine.hpp"
 #include "oni_nav_controller/target_localizer.hpp"
 #include "oni_nav_controller/types.hpp"
+#include "oni_nav_controller/velocity_guard.hpp"
 #if ONI_NAV_WITH_ACADOS
 #include "oni_nav_controller/nmpc_solver.hpp"
 #endif
@@ -46,6 +47,8 @@ private:
   void on_system_state(const oni_msgs::msg::SystemState::SharedPtr msg);
   void control_loop();
   void publish_cmd_vel(double vx, double vy, double omega);
+  void publish_cmd_vel_raw(const Velocity3 & cmd);
+  void log_velocity_guard(const Velocity3 & raw, const Velocity3 & sent);
   void publish_debug(double cost = 0.0);
   void publish_system_state();
   void publish_target_lost(bool lost);
@@ -76,6 +79,7 @@ private:
   std::string odom_topic_;
   std::string system_state_topic_;
   std::string cmd_vel_topic_;
+  std::string cmd_vel_raw_topic_;
   std::string target_lost_topic_;
   std::string debug_topic_;
   std::string hand_topic_;
@@ -97,6 +101,7 @@ private:
 
   // Publishers
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_raw_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr target_lost_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr hand_pub_;
   rclcpp::Publisher<oni_msgs::msg::NavDebug>::SharedPtr debug_pub_;
@@ -134,6 +139,7 @@ private:
   StateEstimator state_estimator_;
   TargetLocalizer target_localizer_;
   MotionController motion_controller_;
+  VelocityGuard velocity_guard_;
   bool target_lost_latched_{false};
 #if ONI_NAV_WITH_ACADOS
   NmpcSolver nmpc_solver_;

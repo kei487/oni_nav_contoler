@@ -102,6 +102,7 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
     }
   }
   cmd_vel_topic_ = declare_parameter<std::string>("cmd_vel_topic", "/cmd_vel");
+  cmd_vel_raw_topic_ = declare_parameter<std::string>("cmd_vel_raw_topic", "/nav/cmd_vel_raw");
   target_lost_topic_ = declare_parameter<std::string>("target_lost_topic", "/nav/target_lost");
   debug_topic_ = declare_parameter<std::string>("debug_topic", "/nav/debug");
   hand_topic_ = declare_parameter<std::string>("hand_topic", "/hand");
@@ -161,6 +162,49 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   motion_params.reacquire_pause_duration_s = declare_parameter<double>(
     "reacquire_pause_duration_s", motion_params.reacquire_pause_duration_s);
   motion_controller_ = MotionController(motion_params);
+
+  VelocityGuardParams guard_params;
+  guard_params.enabled = declare_parameter<bool>("guard_enabled", guard_params.enabled);
+  guard_params.slow_radius =
+    declare_parameter<double>("guard_slow_radius", guard_params.slow_radius);
+  guard_params.stop_radius =
+    declare_parameter<double>("guard_stop_radius", guard_params.stop_radius);
+  guard_params.slow_speed = declare_parameter<double>("guard_slow_speed", guard_params.slow_speed);
+  guard_params.slow_omega = declare_parameter<double>("guard_slow_omega", guard_params.slow_omega);
+  guard_params.slow_hold_s =
+    declare_parameter<double>("guard_slow_hold_s", guard_params.slow_hold_s);
+  guard_params.brake_decel =
+    declare_parameter<double>("guard_brake_decel", guard_params.brake_decel);
+  guard_params.latency_s = declare_parameter<double>("guard_latency_s", guard_params.latency_s);
+  guard_params.min_points = declare_parameter<int>("guard_min_points", guard_params.min_points);
+  guard_params.min_height = declare_parameter<double>("guard_min_height", guard_params.min_height);
+  guard_params.max_height = declare_parameter<double>("guard_max_height", guard_params.max_height);
+  guard_params.min_range = declare_parameter<double>("guard_min_range", guard_params.min_range);
+  if (guard_params.slow_radius < 0.0 || guard_params.stop_radius < 0.0 ||
+    guard_params.slow_speed < 0.0 || guard_params.slow_omega < 0.0 ||
+    guard_params.slow_hold_s < 0.0 || guard_params.brake_decel <= 0.0 ||
+    guard_params.latency_s < 0.0 || guard_params.min_points < 1 ||
+    guard_params.min_height > guard_params.max_height || guard_params.min_range < 0.0)
+  {
+    throw std::invalid_argument(
+            "guard_* parameters: radii, speeds, hold and latency must be >= 0, "
+            "guard_brake_decel > 0, guard_min_points >= 1, guard_min_height <= guard_max_height");
+  }
+  velocity_guard_ = VelocityGuard(guard_params);
+  if (guard_params.enabled) {
+    RCLCPP_INFO(
+      get_logger(),
+      "Velocity guard: obstacle within %.2f m -> max %.2f m/s, %.2f rad/s (held %.2f s); "
+      "no velocity toward obstacles within %.2f m, braking %.1f m/s^2 after %.2f s; "
+      "points z %.2f..%.2f m, >= %d per 10 deg sector",
+      guard_params.slow_radius, guard_params.slow_speed, guard_params.slow_omega,
+      guard_params.slow_hold_s, guard_params.stop_radius, guard_params.brake_decel,
+      guard_params.latency_s, guard_params.min_height, guard_params.max_height,
+      guard_params.min_points);
+  } else {
+    RCLCPP_WARN(
+      get_logger(), "Velocity guard is OFF (guard_enabled: false): nothing stops contact");
+  }
 
 #if ONI_NAV_WITH_ACADOS
   NmpcParams nmpc_params;
@@ -241,6 +285,10 @@ NavControllerNode::NavControllerNode(const rclcpp::NodeOptions & options)
   }
 
   cmd_vel_pub_ = create_publisher<geometry_msgs::msg::Twist>(cmd_vel_topic_, 10);
+  cmd_vel_raw_pub_ = create_publisher<geometry_msgs::msg::Twist>(cmd_vel_raw_topic_, 10);
+  if (std::string(cmd_vel_raw_pub_->get_topic_name()) == cmd_vel_pub_->get_topic_name()) {
+    throw std::invalid_argument("cmd_vel_raw_topic must differ from cmd_vel_topic");
+  }
   target_lost_pub_ = create_publisher<std_msgs::msg::Bool>(target_lost_topic_, 10);
   hand_pub_ = create_publisher<std_msgs::msg::Bool>(hand_topic_, 10);
   debug_pub_ = create_publisher<oni_msgs::msg::NavDebug>(debug_topic_, 10);
@@ -462,7 +510,16 @@ void NavControllerNode::control_loop()
     perception_down,
     dt);
 
-  publish_cmd_vel(cmd.vx, cmd.vy, cmd.omega);
+  // Every self-filtered LiDAR point counts here, the target's included. With
+  // stale LiDAR the list is empty and only the slow-mode hold still applies.
+  const auto sent = velocity_guard_.apply(cmd, lidar_points, dt);
+  if (velocity_guard_.status().limited) {
+    motion_controller_.set_last_command(sent);
+    log_velocity_guard(cmd, sent);
+  }
+
+  publish_cmd_vel_raw(cmd);
+  publish_cmd_vel(sent.vx, sent.vy, sent.omega);
   publish_debug(debug_cost);
   update_hand_signal(
     target_localizer_.get_target(),
@@ -779,6 +836,33 @@ void NavControllerNode::publish_cmd_vel(double vx, double vy, double omega)
   cmd.linear.y = vy;
   cmd.angular.z = omega;
   cmd_vel_pub_->publish(cmd);
+}
+
+void NavControllerNode::publish_cmd_vel_raw(const Velocity3 & cmd)
+{
+  geometry_msgs::msg::Twist msg;
+  msg.linear.x = cmd.vx;
+  msg.linear.y = cmd.vy;
+  msg.angular.z = cmd.omega;
+  cmd_vel_raw_pub_->publish(msg);
+}
+
+void NavControllerNode::log_velocity_guard(const Velocity3 & raw, const Velocity3 & sent)
+{
+  const auto & status = velocity_guard_.status();
+  if (status.obstacle) {
+    RCLCPP_INFO_THROTTLE(
+      get_logger(), *get_clock(), 1000,
+      "Velocity guard%s: obstacle %.2f m at %+.0f deg, cmd (%.2f, %.2f, %.2f) -> (%.2f, %.2f, %.2f)",
+      status.slow ? " (slow mode)" : "", status.nearest_distance,
+      status.nearest_bearing * 180.0 / M_PI, raw.vx, raw.vy, raw.omega,
+      sent.vx, sent.vy, sent.omega);
+  } else {
+    RCLCPP_INFO_THROTTLE(
+      get_logger(), *get_clock(), 1000,
+      "Velocity guard (slow mode hold): cmd (%.2f, %.2f, %.2f) -> (%.2f, %.2f, %.2f)",
+      raw.vx, raw.vy, raw.omega, sent.vx, sent.vy, sent.omega);
+  }
 }
 
 void NavControllerNode::publish_hand(bool active)

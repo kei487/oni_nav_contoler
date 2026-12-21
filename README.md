@@ -17,6 +17,7 @@
 | フェイルセーフ | BBox が `target_lost_timeout_ms` 以上途切れたらロストと判定し、`/nav/target_lost` で通知 |
 | 近接ハンド | 追跡中に距離が `hand_distance_m`（1 m）以下になった立ち上がりで `/hand=true`、`hand_pulse_ms`（500 ms）後に `false` |
 | モーション制御 | `/system/state` に応じて、追従・探索旋回・減速停止を切り替え |
+| 安全装置（速度ガード） | 最後に指令を制限する。近くに物があれば減速し、近い点へ向かう速度を削る（[安全装置](#安全装置速度ガード)） |
 | システム状態 | 本番ではこのノードが `/system/state` を publish する。人物トラッカの BBox から `IDLE` / `CHASE` / `LOST` / `STOP` を決める |
 
 `/system/state` の状態ごとの挙動:
@@ -344,6 +345,29 @@ RViz では Fixed Frame を `base_frame`（既定は `base_link`）に設定し�
 
 障害物コストは各ステージの位置の関数です。前回解を 1 ステージずらしてウォームスタートし、QP 失敗時は減速します。
 
+NMPC の障害物はコスト（ソフト制約）なので、壁の近くを全速で通る経路を選ぶことがあります。ターゲットの周り（`target_exclude_radius`）の点は障害物から外します。そのため、NMPC だけでは壁や追跡中の人に当たることを防げません。2026-12-20 の実機試験では、壁と追跡中の人の両方に当たりました。これを止めるのが次の安全装置です。
+
+### 安全装置（速度ガード）
+
+NMPC とモーション制御の後に、指令（`cmd_vel`）を必ず通す制限です。どの状態（追従・探索旋回・減速）でも効きます。
+LiDAR の自己除外後の点を **すべて** 使います（追跡中の人の点も含めます）。
+削るのは「近い点へ向かう速度」だけです。点に沿って動く速度と、点から離れる速度は残します。
+
+| 働き | 内容 | パラメータ（既定） |
+|------|------|-------------------|
+| 減速 | 中心から `guard_slow_radius` 以内に物があると、並進を `guard_slow_speed`、旋回を `guard_slow_omega` までに抑える。物が離れても `guard_slow_hold_s` の間は続ける | 0.6 m、0.3 m/s、0.3 rad/s、0.5 s |
+| 近づく速度の制限 | `guard_stop_radius` 以内の点へは近づかない（その向きの速度を 0）。その外では、`guard_latency_s` 遅れて `guard_brake_decel` で減速しても `guard_stop_radius` で止まれる速さまでに制限する | 0.6 m、0.15 s、1.5 m/s² |
+| ノイズ除け | 10° ごとの方向で、近い順に `guard_min_points − 1` 点を捨てる（機体の近くに 1 点だけ出るノイズで減速しない） | 2 |
+| 使う点 | 高さ `guard_min_height`〜`guard_max_height`、中心から `guard_min_range` より外 | 0.05〜1.5 m、0.13 m |
+
+- 距離はすべて、`base_frame` 原点（機体中心）からの水平距離です。機体の外側は中心から約 0.33 m です。
+- 削る前の指令を `/nav/cmd_vel_raw`（`cmd_vel_raw_topic`）に出します。bag に記録すると、安全装置がどこで効いたかを後から比べられます。
+- 指令を削ると INFO ログ `Velocity guard: obstacle 0.42 m at +75 deg, cmd (…) -> (…)` を出します（1 秒に 1 回まで）。
+- 削った指令はモーション制御にも返します。見失ったときの減速は、実際に送った速度から始まります。
+- `guard_enabled: false` で無効になります。無効にすると起動時に WARN を出します。
+- 値が不正（負の距離、`guard_min_points < 1` など）だと、ノードは起動しません。
+- 2026-12-20 の試験の記録（壁 2 回と人 1 回の接触）を再生すると、どの接触でも 1 秒以上前から 0.3 m/s に落としています。再生は開ループなので、安全装置で遅くなった後の動きまでは再現していません。
+
 再生成（CasADi 3.6.6・`t_renderer`・`future_fstrings` が必要）:
 
 ```bash
@@ -370,6 +394,7 @@ cd ~/oni_ws && colcon build --symlink-install --packages-select oni_nav_controll
 | 入力 | `odom_topic` | `/odom` | `nav_msgs/Odometry` | SensorData |
 | 出力（既定） | `system_state_topic` | `/system/state` | `oni_msgs/SystemState` | RELIABLE, depth 10。`use_external_system_state: true` のときは入力 |
 | 出力 | `cmd_vel_topic` | `/cmd_vel` | `geometry_msgs/Twist` | RELIABLE, depth 10 |
+| 出力 | `cmd_vel_raw_topic` | `/nav/cmd_vel_raw` | `geometry_msgs/Twist` | RELIABLE, depth 10。安全装置で削る前の指令（記録用） |
 | 出力 | `target_lost_topic` | `/nav/target_lost` | `std_msgs/Bool` | RELIABLE, depth 10 |
 | 出力 | `hand_topic` | `/hand` | `std_msgs/Bool` | RELIABLE, depth 10 |
 | 出力 | `debug_topic` | `/nav/debug` | `oni_msgs/NavDebug` | RELIABLE, depth 10 |
@@ -423,6 +448,9 @@ ros2 param get /nav_controller_node reacquire_spin_rate
 - 探索はその場での左旋回と停止を繰り返します。
 - LiDAR の TF は点群のタイムスタンプで検索し、最大 0.1 s 待ちます。
 - 実機での NMPC の重みと EKF ノイズは未調整です。
+- 安全装置は、`guard_stop_radius`（0.6 m）以内に両側から物がある所では前に進めません。幅が約 1.2 m より狭い通路やドアは通れません。
+- 安全装置は LiDAR が見える物にしか効きません。LiDAR が `lidar_timeout_ms` 以上途切れたときと、TF が取れないときは、点が 0 として扱われ、制限がかかりません。
+- MID-360（高さ 0.2 m、下向きは 7° まで）は機体のすぐ近くの低い所を見られません。機体の近くにある高さ約 0.15 m より低い物には効きません。
 
 ## パッケージ構成
 

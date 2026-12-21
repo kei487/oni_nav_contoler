@@ -106,6 +106,11 @@ const Velocity3 & MotionController::last_command() const
   return last_cmd_;
 }
 
+void MotionController::set_last_command(const Velocity3 & sent)
+{
+  last_cmd_ = sent;
+}
+
 double MotionController::approach_zero(double value, double max_delta)
 {
   if (std::abs(value) <= max_delta) {

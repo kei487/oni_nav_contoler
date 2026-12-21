@@ -138,6 +138,24 @@ struct MotionControllerParams
   double reacquire_pause_duration_s{1.5};
 };
 
+// Hard limit on the final command (see velocity_guard.hpp). Distances are
+// measured in the horizontal plane from the base_frame origin (robot center).
+struct VelocityGuardParams
+{
+  bool enabled{true};
+  double slow_radius{0.6};     // an obstacle this close starts slow mode [m]
+  double stop_radius{0.6};     // no velocity toward obstacles this close [m]
+  double slow_speed{0.3};      // translation cap in slow mode [m/s]
+  double slow_omega{0.3};      // yaw-rate cap in slow mode [rad/s]
+  double slow_hold_s{0.5};     // slow mode lasts this long after the last close obstacle [s]
+  double brake_decel{1.5};     // deceleration assumed by the approach-speed limit [m/s^2]
+  double latency_s{0.15};      // delay assumed before braking starts [s]
+  int min_points{2};           // the min_points - 1 nearest points of each 10-degree sector are noise
+  double min_height{0.05};     // base_frame z band of points that count [m]
+  double max_height{1.5};
+  double min_range{0.13};      // closer points are inside the robot and ignored [m]
+};
+
 }  // namespace oni_nav_controller
 
 #endif  // ONI_NAV_CONTROLLER__TYPES_HPP_
