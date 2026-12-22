@@ -330,7 +330,7 @@ RViz では Fixed Frame を `base_frame`（既定は `base_link`）に設定し�
 | `omega_max` / `a_max` / `alpha_max` | 2.0 / 2.0 / 4.0 | 角速度・並進加速度（軸ごと）・角加速度の上限 |
 | `d_safe` | 0.4 | ロボット中心から障害物点までの安全距離 [m]（機体半径を含む） |
 | `obstacle_weight` | 50.0 | 障害物バリアの重み（0 で無効） |
-| `heading_weight` | 100.0 | カメラをターゲット方向へ向けるコストの重み（0 で向き自由） |
+| `heading_weight` | 120.0（共通 YAML） | カメラをターゲット方向へ向けるコストの重み（0 で向き自由） |
 | `obstacle_min/max_height` / `obstacle_min/max_range` | 0.05–1.5 / 0.2–3.0 | 障害物として拾う LiDAR 点の帯域 [m] |
 | `target_exclude_radius` | 0.5 | ターゲット近傍の点を障害物から除外 [m] |
 | `bbox_timeout_ms` / `lidar_timeout_ms` | 500 | BBox / LiDAR がこの時間届かないと停止 / 障害物無効 |

@@ -382,7 +382,7 @@ v_\text{allow}(d) = a\left(-t + \sqrt{t^2 + 2\max(0,\ d - d_\text{stop})/a}\righ
 | NMPC | `a_max` / `alpha_max` | 2.0 / 4.0 | 並進加速度・角加速度上限（起動時に反映） |
 | NMPC | `d_safe` | 0.4 | 障害物安全距離 [m] |
 | NMPC | `obstacle_weight` | 50.0 | 障害物バリア重み（0 で無効） |
-| NMPC | `heading_weight` | 100.0 | 向き合わせコストの重み |
+| NMPC | `heading_weight` | 120.0（共通 YAML） | 向き合わせコストの重み |
 | ターゲット | `phase_b_max_bearing_error` | 0.524 | Phase B と BBox の最大方位差 [rad] |
 | フェイルセーフ | `target_lost_timeout_ms` | 300.0 | ロスト判定 [ms] |
 | フェイルセーフ | `bbox_timeout_ms` | 500.0 | BBox 無通信で緊急停止 [ms] |

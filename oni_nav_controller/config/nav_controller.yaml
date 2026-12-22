@@ -68,7 +68,7 @@ nav_controller_node:
     alpha_max: 4.0       # [rad/s^2]
     # Turns the camera toward the target; 0 leaves the heading free, and the
     # target can then drift out of the camera view.
-    heading_weight: 100.0
+    heading_weight: 120.0
 
     # LiDAR self-filter for target localization and obstacle avoidance.
     # The cylinder is centered at the base_frame origin. Set its radius to 0.0 to disable it.
